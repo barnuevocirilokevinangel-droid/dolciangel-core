@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { db, doc, onSnapshot, setDoc, serverTimestamp } from '../services/firebase';
-import { uploadImageToStorage } from '../services/imageUpload';
+import { uploadImageToCloudinary } from '../services/imageUpload';
 import { 
   Globe, 
   Save, 
@@ -143,7 +143,7 @@ export const GestorHeroView = () => {
     }
   };
 
-  // Comprimir a WebP (<150KB) y subir a Firebase Storage
+  // Comprimir a WebP (<150KB) y subir a Cloudinary
   const handleImageUpload = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -151,12 +151,12 @@ export const GestorHeroView = () => {
 
     setIsSaving(true);
     try {
-      const { url, sizeKB } = await uploadImageToStorage(file, 'web_hero');
-      setImagenUrl(url);
-      showToast(`Imagen optimizada (${sizeKB} KB WebP) y subida a Firebase Storage`, 'success');
+      const { secure_url, url, sizeKB } = await uploadImageToCloudinary(file, 'web_hero');
+      setImagenUrl(secure_url || url);
+      showToast(`Imagen optimizada (${sizeKB} KB WebP) y subida a Cloudinary`, 'success');
     } catch (err) {
-      console.error('Error al subir imagen Hero:', err);
-      showToast('Error al subir imagen: ' + (err.message || 'Verifica Firebase Storage'), 'error');
+      console.error('Error al subir imagen Hero a Cloudinary:', err);
+      showToast('Error al subir imagen a Cloudinary: ' + (err.message || 'Verifica preset/cloud name'), 'error');
     } finally {
       setIsSaving(false);
     }

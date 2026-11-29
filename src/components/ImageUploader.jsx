@@ -1,11 +1,11 @@
 import React, { useState, useRef } from 'react';
-import { uploadImageToStorage } from '../services/imageUpload';
+import { uploadImageToCloudinary } from '../services/imageUpload';
 import { ProductImage } from './ProductImage';
 import { UploadCloud, Loader2, Link2, CheckCircle2, Trash2 } from 'lucide-react';
 
 /**
  * Componente de carga de imagen con compresión automática a WebP (<150KB, máx 800px)
- * hacia Firebase Storage, previsualización estricta object-cover y fallback opcional por URL.
+ * hacia Cloudinary (unsigned upload), previsualización estricta object-cover y fallback opcional por URL.
  */
 export const ImageUploader = ({
   value = '',
@@ -26,17 +26,17 @@ export const ImageUploader = ({
     setIsUploading(true);
     setUploadMeta(null);
     try {
-      const result = await uploadImageToStorage(file, folder);
-      onChange(result.url);
+      const result = await uploadImageToCloudinary(file, folder);
+      const imageUrl = result.secure_url || result.url;
+      onChange(imageUrl);
       setUploadMeta({ sizeKB: result.sizeKB, width: result.width, height: result.height });
-      onNotify?.(`Imagen optimizada (${result.sizeKB} KB WebP) y subida con éxito`, 'success');
+      onNotify?.(`Imagen optimizada (${result.sizeKB} KB WebP) y subida a Cloudinary`, 'success');
     } catch (err) {
-      console.error('Error al subir imagen a Firebase Storage:', err);
-      const isPermError = err?.code === 'storage/unauthorized' || err?.message?.includes('permission');
+      console.error('Error al subir imagen a Cloudinary:', err);
       onNotify?.(
-        isPermError
-          ? 'Permiso denegado en Firebase Storage. Revisa las reglas de Storage o usa el respaldo de URL externa.'
-          : (err.message || 'No se pudo subir la imagen'),
+        err?.message
+          ? `Error en Cloudinary: ${err.message}`
+          : 'No se pudo subir la imagen a Cloudinary. Puedes usar el respaldo de URL externa.',
         'error'
       );
     } finally {

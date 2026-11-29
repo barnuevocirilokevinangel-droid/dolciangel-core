@@ -809,7 +809,7 @@ export const AdminProductManager = () => {
                       />
                     </div>
 
-                    {/* Upload WebP a Firebase Storage */}
+                    {/* Upload WebP a Cloudinary */}
                     <ImageUploader
                       value={formImagenUrl}
                       onChange={setFormImagenUrl}

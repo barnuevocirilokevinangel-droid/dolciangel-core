@@ -1,5 +1,10 @@
 // src/services/imageUpload.js
-import { storage, storageRef, uploadBytes, getDownloadURL } from './firebase';
+
+const CLOUDINARY_CLOUD_NAME =
+  import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || '116999863935474';
+const CLOUDINARY_UPLOAD_PRESET =
+  import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || 'dolciangel_fotos';
+const CLOUDINARY_UPLOAD_URL = `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/image/upload`;
 
 /**
  * Comprime y redimensiona una imagen en el navegador a formato WebP
@@ -83,9 +88,10 @@ export async function compressImageToWebP(
 }
 
 /**
- * Comprime la foto a WebP (<150KB, max 800px) y la sube a Firebase Storage.
+ * Comprime la foto en el navegador a WebP (<150KB, max 800px)
+ * y la sube a Cloudinary mediante upload unsigned (fetch POST).
  */
-export async function uploadImageToStorage(file, folder = 'productos') {
+export async function uploadImageToCloudinary(file, folder = 'productos') {
   const { blob, width, height, sizeKB, mimeType } = await compressImageToWebP(file);
   const ext = mimeType.includes('jpeg') ? 'jpg' : 'webp';
   const baseName = (file.name || 'imagen')
@@ -94,14 +100,30 @@ export async function uploadImageToStorage(file, folder = 'productos') {
     .replace(/[^a-z0-9_-]/g, '_')
     .slice(0, 40);
 
-  const filePath = `${folder}/${Date.now()}_${baseName}.${ext}`;
-  const fileRef = storageRef(storage, filePath);
+  const formData = new FormData();
+  formData.append('file', blob, `${baseName}_${Date.now()}.${ext}`);
+  formData.append('upload_preset', CLOUDINARY_UPLOAD_PRESET);
 
-  await uploadBytes(fileRef, blob, {
-    contentType: mimeType,
-    cacheControl: 'public,max-age=31536000'
+  const response = await fetch(CLOUDINARY_UPLOAD_URL, {
+    method: 'POST',
+    body: formData
   });
 
-  const url = await getDownloadURL(fileRef);
-  return { url, sizeKB, width, height, filePath };
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data?.secure_url) {
+    const errorMessage =
+      data?.error?.message ||
+      `Error HTTP ${response.status} al subir imagen a Cloudinary`;
+    throw new Error(errorMessage);
+  }
+
+  return {
+    url: data.secure_url,
+    secure_url: data.secure_url,
+    public_id: data.public_id || null,
+    sizeKB,
+    width,
+    height,
+    folder
+  };
 }
