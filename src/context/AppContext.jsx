@@ -27,6 +27,7 @@ import {
   verificarEstadoComprobante
 } from '../services/sunatService';
 import { getProductPrice, getProductStock } from '../services/productUtils';
+import { getLoyaltyConfig, getClientStamps } from '../services/loyaltyUtils';
 
 const AppContext = createContext();
 
@@ -777,8 +778,10 @@ export const AppProvider = ({ children }) => {
       const stockFieldNested = sede === 'VE' ? 'stock.villaEspana' : 'stock.buenosAires';
 
       // 2. Transacción atómica en Firestore (lectura fresca de stock + guardado de venta, kardex, fidelidad y caja)
+      let loyaltyFeedback = null;
       try {
         await runTransaction(db, async (tx) => {
+          loyaltyFeedback = null;
           // Leer primero todos los documentos requeridos por Firestore transaction rules
           const prodSnaps = new Map();
           for (const item of stockControlledItems) {
@@ -792,8 +795,9 @@ export const AppProvider = ({ children }) => {
 
           let cliSnap = null;
           let cliRef = null;
-          const telClean = clienteTelefono ? clienteTelefono.trim() : '';
-          if (telClean.length >= 9) {
+          const telDigits = String(clienteTelefono || '').replace(/\D/g, '');
+          const telClean = telDigits.length >= 9 ? telDigits.slice(-9) : '';
+          if (telClean.length === 9) {
             cliRef = doc(db, 'clientes_fidelidad', telClean);
             cliSnap = await tx.get(cliRef);
           }
@@ -836,27 +840,60 @@ export const AppProvider = ({ children }) => {
           // Fidelidad
           if (cliRef) {
             if (cliSnap?.exists()) {
+              const cliData = cliSnap.data() || {};
+              const config = getLoyaltyConfig(cliData);
+              const prevSellos = getClientStamps(cliData);
+              const nextSellos = prevSellos + 1;
+              const resolvedNombre = clienteNombre || cliData.nombre || 'Cliente Frecuente';
+
               tx.update(cliRef, {
-                sellos: increment(1),
+                sellos: nextSellos,
+                nivel: config.nivel,
                 totalVisitas: increment(1),
                 totalGastado: increment(finalTotal),
                 ultimaVisita: nowIso,
-                nombre: clienteNombre || cliSnap.data()?.nombre || 'Cliente Frecuente',
+                nombre: resolvedNombre,
                 updatedAt: serverTimestamp()
               });
+
+              loyaltyFeedback = {
+                telefono: telClean,
+                nombre: resolvedNombre,
+                nivel: config.nivel,
+                label: config.label,
+                sellos: nextSellos,
+                metaSellos: config.metaSellos,
+                readyToRedeem: nextSellos >= config.metaSellos,
+                justUnlocked: prevSellos < config.metaSellos && nextSellos >= config.metaSellos,
+              };
             } else {
+              const config = getLoyaltyConfig('CLASICA');
+              const resolvedNombre = clienteNombre || 'Cliente Frecuente';
               tx.set(cliRef, {
                 id: telClean,
                 telefono: telClean,
-                nombre: clienteNombre || 'Cliente Frecuente',
+                nombre: resolvedNombre,
+                nivel: config.nivel,
                 sellos: 1,
                 totalVisitas: 1,
                 premiosCanjeados: 0,
                 totalGastado: finalTotal,
                 fechaRegistro: nowIso,
                 ultimaVisita: nowIso,
-                sedeRegistro: SEDES[sede].nombre
+                sedeRegistro: SEDES[sede].nombre,
+                updatedAt: serverTimestamp()
               });
+
+              loyaltyFeedback = {
+                telefono: telClean,
+                nombre: resolvedNombre,
+                nivel: config.nivel,
+                label: config.label,
+                sellos: 1,
+                metaSellos: config.metaSellos,
+                readyToRedeem: false,
+                justUnlocked: false,
+              };
             }
           }
 
@@ -897,7 +934,7 @@ export const AppProvider = ({ children }) => {
       }
 
       clearCart(targetAccountId);
-      return ventaDocData;
+      return { ...ventaDocData, loyaltyFeedback };
     } finally {
       inFlightSalesRef.current.delete(lockKey);
     }

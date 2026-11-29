@@ -203,21 +203,29 @@ export const HistorialGlobalView = () => {
   // REVERTIR CANJE DE FIDELIDAD (Dueño 👑)
   const handleRevertirCanje = async (canje) => {
     if (!isDueno) return;
-    if (!window.confirm(`¿Revertir y anular el canje de "${canje.nombreCliente}"?\n\n✓ Se devolverán 6 sellos al cliente.\n✓ Se eliminará este registro de auditoría.`)) {
+    const sellosDevolver = Number(canje.sellosDescontados || canje.metaSellos || 6);
+    const nivelMsg = canje.nivelAnterior
+      ? `\n✓ El cliente regresará a nivel ${canje.nivelAnterior}.`
+      : '';
+    if (!window.confirm(`¿Revertir y anular el canje de "${canje.nombreCliente}"?\n\n✓ Se devolverán ${sellosDevolver} sellos al cliente.${nivelMsg}\n✓ Se eliminará este registro de auditoría.`)) {
       return;
     }
     try {
       const batch = writeBatch(db);
-      const clientRef = doc(collections.clientesFidelidad, canje.clienteId || canje.telefono);
-      batch.update(clientRef, {
-        sellos: increment(6),
+      const clientRef = doc(collections.clientesFidelidad, String(canje.clienteId || canje.telefono));
+      const revertPayload = {
+        sellos: increment(sellosDevolver),
         premiosCanjeados: increment(-1),
         updatedAt: serverTimestamp()
-      });
-      const canjeRef = doc(collections.canjesFidelidad, canje.id);
+      };
+      if (canje.nivelAnterior) {
+        revertPayload.nivel = canje.nivelAnterior;
+      }
+      batch.update(clientRef, revertPayload);
+      const canjeRef = doc(collections.canjesFidelidad, String(canje.id));
       batch.delete(canjeRef);
       await batch.commit();
-      showToast('Canje revertido y 6 sellos devueltos al cliente', 'success');
+      showToast(`Canje revertido y ${sellosDevolver} sellos devueltos al cliente`, 'success');
     } catch (err) {
       console.error('Error al revertir canje:', err);
       showToast('Error: ' + err.message, 'error');
@@ -591,7 +599,7 @@ export const HistorialGlobalView = () => {
                       {isDueno && (
                         <button
                           onClick={() => handleRevertirCanje(canje)}
-                          title="Revertir canje y devolver 6 sellos (Solo Dueño)"
+                          title={`Revertir canje y devolver ${canje.sellosDescontados || canje.metaSellos || 6} sellos (Solo Dueño)`}
                           className="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] border border-rose-200 transition-all flex items-center gap-1"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

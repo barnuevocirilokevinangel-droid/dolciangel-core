@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useApp, SEDES } from '../context/AppContext';
 import { validarDNI, validarRUC, consultarDocumento } from '../services/sunatService';
 import { getProductPrice, getProductStock, extractCategories } from '../services/productUtils';
+import { getLoyaltyConfig, getClientStamps, findLoyaltyClientByPhone } from '../services/loyaltyUtils';
 import {
   Search,
   Plus,
@@ -235,13 +236,38 @@ export const VentasView = ({ isCartOpen, setIsCartOpen }) => {
     const phone = e.target.value.replace(/\D/g, '').slice(0, 9);
     setClienteTelefono(phone);
     if (phone.length === 9) {
-      const found = clientesFidelidad.find((c) => c.id === phone);
-      if (found && found.nombre) {
-        setClienteNombre(found.nombre);
-        showToast(`Cliente encontrado: ${found.nombre} (${found.sellos || 0} sellos)`, 'info');
+      const found = findLoyaltyClientByPhone(clientesFidelidad, phone);
+      if (found) {
+        if (found.nombre) setClienteNombre(found.nombre);
+        const cfg = getLoyaltyConfig(found);
+        const stamps = getClientStamps(found);
+        const premioMsg = stamps >= cfg.metaSellos ? ' — 🎁 ¡Premio listo para canjear!' : '';
+        showToast(
+          `Cliente: ${found.nombre || phone} (${cfg.label} • ${stamps}/${cfg.metaSellos} sellos${premioMsg})`,
+          stamps >= cfg.metaSellos ? 'success' : 'info'
+        );
       }
     }
   };
+
+  // Vista previa en vivo del estado de fidelidad en el modal de cobro
+  const checkoutLoyaltyPreview = useMemo(() => {
+    if (clienteTelefono.length !== 9) return null;
+    const found = findLoyaltyClientByPhone(clientesFidelidad, clienteTelefono);
+    if (!found) {
+      const cfg = getLoyaltyConfig('CLASICA');
+      return { isNew: true, config: cfg, sellos: 0, afterSaleSellos: 1 };
+    }
+    const cfg = getLoyaltyConfig(found);
+    const stamps = getClientStamps(found);
+    return {
+      isNew: false,
+      nombre: found.nombre,
+      config: cfg,
+      sellos: stamps,
+      afterSaleSellos: stamps + 1
+    };
+  }, [clienteTelefono, clientesFidelidad]);
 
   // Desglose tributario SUNAT
   const opGravada = useMemo(() => cartTotal / 1.18, [cartTotal]);
@@ -389,7 +415,25 @@ export const VentasView = ({ isCartOpen, setIsCartOpen }) => {
       setDocSearchError('');
       setClienteTelefono('');
       setMontoRecibido('');
-      showToast(`¡Comanda de ${activeAccount.name} cobrada con éxito!`, 'success');
+      const lf = saleResult?.loyaltyFeedback;
+      if (lf?.justUnlocked) {
+        showToast(
+          `🎁 ¡${lf.nombre} completó ${lf.sellos}/${lf.metaSellos} sellos (Nivel ${lf.label})! Ya desbloqueó su premio para canjear.`,
+          'success'
+        );
+      } else if (lf?.readyToRedeem) {
+        showToast(
+          `🎁 ¡Comanda cobrada! ${lf.nombre} tiene ${lf.sellos}/${lf.metaSellos} sellos (Nivel ${lf.label}) listos para canjear.`,
+          'success'
+        );
+      } else if (lf) {
+        showToast(
+          `¡Comanda de ${activeAccount.name} cobrada! +1 sello para ${lf.nombre} (${lf.sellos}/${lf.metaSellos} • ${lf.label}).`,
+          'success'
+        );
+      } else {
+        showToast(`¡Comanda de ${activeAccount.name} cobrada con éxito!`, 'success');
+      }
     } catch (err) {
       console.error('Error al procesar la venta:', err);
       showToast('Error al procesar la venta: ' + err.message, 'error');
@@ -1500,6 +1544,25 @@ export const VentasView = ({ isCartOpen, setIsCartOpen }) => {
                       />
                     )}
                   </div>
+                  {checkoutLoyaltyPreview && (
+                    <div className="flex items-center justify-between gap-2 pt-1 text-[11px] flex-wrap">
+                      <div className="flex items-center gap-1.5">
+                        <span className={`px-2 py-0.5 rounded-full font-extrabold uppercase text-[10px] ${checkoutLoyaltyPreview.config.badgeStyle}`}>
+                          {checkoutLoyaltyPreview.config.label}
+                        </span>
+                        <span className="font-bold text-purple-900">
+                          {checkoutLoyaltyPreview.isNew
+                            ? 'Nuevo cliente • pasará a 1/7 sellos'
+                            : `${checkoutLoyaltyPreview.sellos}/${checkoutLoyaltyPreview.config.metaSellos} → ${checkoutLoyaltyPreview.afterSaleSellos}/${checkoutLoyaltyPreview.config.metaSellos} sellos`}
+                        </span>
+                      </div>
+                      {checkoutLoyaltyPreview.afterSaleSellos >= checkoutLoyaltyPreview.config.metaSellos && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[10px]">
+                          🎁 ¡Desbloquea Premio!
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Desglose Tributario */}

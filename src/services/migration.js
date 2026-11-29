@@ -8,6 +8,7 @@ import {
   writeBatch, 
   serverTimestamp 
 } from './firebase.js';
+import { normalizeLoyaltyLevel, getClientStamps } from './loyaltyUtils.js';
 
 /**
  * Mapeador de categorías legacy a las 8 categorías canónicas de Dolciangel Core:
@@ -69,6 +70,12 @@ export async function resyncLegacyClients(onProgress = () => {}) {
 
   onProgress(5, 'Iniciando re-sincronización y rescate de nombres y cumpleaños...');
 
+  // Leer clientes actuales para NO sobrescribir sellos ni degradar niveles (CLASICA -> BLACK -> GOLD)
+  const existingClientesSnap = await getDocs(collections.clientesFidelidad);
+  const existingClientesMap = new Map(
+    existingClientesSnap.docs.map((docSnap) => [docSnap.id.trim(), docSnap.data()])
+  );
+
   for (const colInfo of legacyClientCollections) {
     try {
       const snap = await getDocs(collection(db, colInfo.name));
@@ -81,12 +88,17 @@ export async function resyncLegacyClients(onProgress = () => {}) {
         const phone = rawPhone.length >= 9 ? rawPhone.slice(-9) : d.id.trim();
         if (!phone) continue;
 
+        const existingData = existingClientesMap.get(phone);
         const nombreCompleto = extractClientFullName(data);
         const cumpleanos = extractClientBirthday(data);
-        const nivel = data.nivelActual || data.nivel || 'Clásico';
         const historial = data.historial || data.historialPuntos || [];
         const premiosRecibidos = data.premiosRecibidos || [];
-        const rawSellos = Number(data.puntos || data.sellos || (Array.isArray(historial) ? historial.length : 1)) || 1;
+
+        // Preservar nivel actual si ya existe y tiene nivel asignado; de lo contrario normalizar el legado
+        const hasExistingLevel = Boolean(existingData?.nivel || existingData?.tier || existingData?.nivelActual);
+        const nivelNormalizado = hasExistingLevel
+          ? normalizeLoyaltyLevel(existingData)
+          : normalizeLoyaltyLevel(data);
 
         const clientDocRef = doc(collections.clientesFidelidad, phone);
 
@@ -95,17 +107,26 @@ export async function resyncLegacyClients(onProgress = () => {}) {
           telefono: phone,
           nombre: nombreCompleto,
           cumpleanos: cumpleanos,
-          nivel: nivel,
-          sedeRegistro: data.sedeRegistro || colInfo.sedeName,
-          fechaRegistro: data.fechaRegistro || (data.creadoEn ? new Date(data.creadoEn.seconds * 1000).toISOString() : new Date().toISOString()),
-          ultimaVisita: data.ultimaVisita || new Date().toISOString(),
-          historial: historial,
-          premiosRecibidos: premiosRecibidos,
+          nivel: nivelNormalizado,
+          sedeRegistro: existingData?.sedeRegistro || data.sedeRegistro || colInfo.sedeName,
+          fechaRegistro: existingData?.fechaRegistro || data.fechaRegistro || (data.creadoEn ? new Date(data.creadoEn.seconds * 1000).toISOString() : new Date().toISOString()),
+          ultimaVisita: existingData?.ultimaVisita || data.ultimaVisita || new Date().toISOString(),
+          historial: existingData?.historial?.length ? existingData.historial : historial,
+          premiosRecibidos: existingData?.premiosRecibidos?.length ? existingData.premiosRecibidos : premiosRecibidos,
           updatedAt: serverTimestamp()
         };
 
-        // Si el cliente no existe aún, agregamos sellos iniciales
-        // Con merge: true, si ya existe en clientes_fidelidad, sus sellos actuales NO se sobrescriben a menos que no tenga
+        // Si el cliente es nuevo en clientes_fidelidad, conservamos sus sellos iniciales
+        if (!existingData) {
+          const initialSellos = getClientStamps({
+            sellos: data.sellos,
+            stamps: data.stamps,
+            puntos: data.puntos
+          }) || (Array.isArray(historial) ? historial.length : 1) || 1;
+          updatePayload.sellos = initialSellos;
+          stats.nuevos++;
+        }
+
         if (data.puntos !== undefined) {
           updatePayload.puntosOriginales = Number(data.puntos);
         }
@@ -150,7 +171,9 @@ export async function runLegacyMigration(onProgress = () => {}) {
   // 1. Clientes
   onProgress(10, 'Obteniendo clientes actuales para control de duplicados...');
   const existingClientesSnap = await getDocs(collections.clientesFidelidad);
-  const existingPhones = new Set(existingClientesSnap.docs.map(d => d.id.trim()));
+  const existingClientesMap = new Map(
+    existingClientesSnap.docs.map((d) => [d.id.trim(), d.data()])
+  );
 
   const legacyClientCollections = [
     { name: 'clientes', sedeName: 'Buenos Aires', defaultSede: 'BA' },
@@ -168,13 +191,20 @@ export async function runLegacyMigration(onProgress = () => {}) {
         const data = d.data();
         const rawPhone = (data.telefono || data.celular || d.id || '').replace(/\D/g, '');
         const phone = rawPhone.length >= 9 ? rawPhone.slice(-9) : d.id.trim();
+        if (!phone) continue;
 
-        if (existingPhones.has(phone)) {
-          // Si ya existe, actualizamos con merge para rescatar nombre completo y cumpleaños sin perder sellos
+        const existingData = existingClientesMap.get(phone);
+        if (existingData) {
+          // Si ya existe, actualizamos con merge para rescatar nombre y cumpleaños sin perder sellos ni degradar nivel
           const nombreCompleto = extractClientFullName(data);
           const cumpleanos = extractClientBirthday(data);
-          const nivel = data.nivelActual || data.nivel || 'Clásico';
-          const historial = data.historial || data.historialPuntos || [];
+          const hasExistingLevel = Boolean(existingData.nivel || existingData.tier || existingData.nivelActual);
+          const nivel = hasExistingLevel
+            ? normalizeLoyaltyLevel(existingData)
+            : normalizeLoyaltyLevel(data);
+          const historial = existingData.historial?.length
+            ? existingData.historial
+            : (data.historial || data.historialPuntos || []);
 
           const targetRef = doc(collections.clientesFidelidad, phone);
           batch.set(targetRef, {
@@ -190,10 +220,14 @@ export async function runLegacyMigration(onProgress = () => {}) {
         } else {
           const nombreCompleto = extractClientFullName(data);
           const cumpleanos = extractClientBirthday(data);
-          const nivel = data.nivelActual || data.nivel || 'Clásico';
+          const nivel = normalizeLoyaltyLevel(data);
           const historial = data.historial || data.historialPuntos || [];
-          const sellos = Number(data.puntos || data.sellos || (Array.isArray(historial) ? historial.length : 1)) || 1;
-          const totalVisitas = Array.isArray(historial) ? historial.length : sellos;
+          const sellosRaw = getClientStamps({
+            sellos: data.sellos,
+            stamps: data.stamps,
+            puntos: data.puntos
+          }) || (Array.isArray(historial) ? historial.length : 1) || 1;
+          const totalVisitas = Array.isArray(historial) ? historial.length : sellosRaw;
 
           const newClientDoc = {
             id: phone,
@@ -201,7 +235,7 @@ export async function runLegacyMigration(onProgress = () => {}) {
             nombre: nombreCompleto,
             cumpleanos: cumpleanos,
             nivel: nivel,
-            sellos: Math.max(1, sellos),
+            sellos: Math.max(0, sellosRaw),
             totalVisitas: Math.max(1, totalVisitas),
             premiosCanjeados: Number(data.premiosCanjeados || 0),
             totalGastado: Number(data.totalGastado || 0),
@@ -216,7 +250,7 @@ export async function runLegacyMigration(onProgress = () => {}) {
 
           const targetRef = doc(collections.clientesFidelidad, phone);
           batch.set(targetRef, newClientDoc, { merge: true });
-          existingPhones.add(phone);
+          existingClientesMap.set(phone, newClientDoc);
           stats.clientesMigrados++;
           batchCount++;
         }

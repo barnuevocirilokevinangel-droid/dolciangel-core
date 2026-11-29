@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useApp, SEDES } from '../context/AppContext';
 import { 
   db, 
@@ -13,8 +13,17 @@ import {
   query, 
   orderBy, 
   limit, 
-  writeBatch 
+  writeBatch,
+  runTransaction
 } from '../services/firebase';
+import {
+  LOYALTY_LEVEL_OPTIONS,
+  getLoyaltyConfig,
+  getClientStamps,
+  computeRedemptionOutcome,
+  normalizeLoyaltyLevel,
+  findLoyaltyClientByPhone
+} from '../services/loyaltyUtils';
 import { 
   Gift, 
   Search, 
@@ -45,7 +54,7 @@ export const FidelidadView = () => {
   const [newClientPhone, setNewClientPhone] = useState('');
   const [newClientName, setNewClientName] = useState('');
   const [newClientBirthday, setNewClientBirthday] = useState('');
-  const [newClientLevel, setNewClientLevel] = useState('Clásico');
+  const [newClientLevel, setNewClientLevel] = useState('CLASICA');
 
   // Modal: Historial del Cliente
   const [showHistoryModal, setShowHistoryModal] = useState(false);
@@ -56,7 +65,8 @@ export const FidelidadView = () => {
   const [editClientPhone, setEditClientPhone] = useState('');
   const [editClientSellos, setEditClientSellos] = useState(0);
   const [editClientBirthday, setEditClientBirthday] = useState('');
-  const [editClientLevel, setEditClientLevel] = useState('Clásico');
+  const [editClientLevel, setEditClientLevel] = useState('CLASICA');
+  const [isProcessingAction, setIsProcessingAction] = useState(false);
 
   const isDueno = perfil?.isDueno ?? false;
 
@@ -72,114 +82,256 @@ export const FidelidadView = () => {
 
   // Mantener actualizado el cliente seleccionado si cambia en Firestore
   useEffect(() => {
-    if (selectedClient) {
-      const updated = clientesFidelidad.find(c => c.id === selectedClient.id);
-      if (updated) setSelectedClient(updated);
-    }
+    setSelectedClient((prev) => {
+      if (!prev) return prev;
+      const updated = clientesFidelidad.find(c => c.id === prev.id);
+      return updated || prev;
+    });
   }, [clientesFidelidad]);
 
   // Filtrar clientes por búsqueda (teléfono o nombre)
-  const filteredClients = clientesFidelidad.filter((c) => {
-    const term = searchPhone.toLowerCase();
-    const phoneMatch = (c.telefono || '').includes(term);
-    const nameMatch = (c.nombre || '').toLowerCase().includes(term);
-    return phoneMatch || nameMatch;
-  });
+  const filteredClients = useMemo(() => {
+    const term = searchPhone.trim().toLowerCase();
+    if (!term) return clientesFidelidad;
+    return clientesFidelidad.filter((c) => {
+      const phoneMatch = String(c.telefono || c.celular || c.id || '').toLowerCase().includes(term);
+      const nameMatch = String(c.nombre || '').toLowerCase().includes(term);
+      return phoneMatch || nameMatch;
+    });
+  }, [clientesFidelidad, searchPhone]);
 
   // Auto-seleccionar si el teléfono coincide exactamente
   useEffect(() => {
-    if (searchPhone.trim().length === 9) {
-      const found = clientesFidelidad.find(c => c.telefono === searchPhone.trim());
+    const cleanDigits = searchPhone.replace(/\D/g, '');
+    if (cleanDigits.length === 9) {
+      const found = findLoyaltyClientByPhone(clientesFidelidad, cleanDigits);
       if (found) setSelectedClient(found);
     }
   }, [searchPhone, clientesFidelidad]);
 
-  // Canjear Premio (6 sellos = 1 porción gratis)
+  // Configuración dinámica del cliente seleccionado
+  const selectedConfig = useMemo(() => getLoyaltyConfig(selectedClient), [selectedClient]);
+  const selectedSellos = useMemo(() => getClientStamps(selectedClient), [selectedClient]);
+  const selectedCanRedeem = selectedSellos >= selectedConfig.metaSellos;
+  const selectedNextConfig = useMemo(
+    () => getLoyaltyConfig(selectedConfig.siguienteNivel),
+    [selectedConfig]
+  );
+
+  // Canjear Premio con reglas dinámicas por nivel (7 -> BLACK, 10 -> GOLD, 14 -> GOLD)
   const handleCanjearPremio = async () => {
-    if (!selectedClient) return;
-    const currentSellos = selectedClient.sellos || 0;
-    if (currentSellos < 6) {
-      showToast(`El cliente tiene ${currentSellos} sellos. Necesita 6 para canjear.`, 'warning');
+    if (!selectedClient || isProcessingAction) return;
+    const preOutcome = computeRedemptionOutcome(selectedClient);
+    if (!preOutcome.canRedeem) {
+      showToast(
+        `El cliente tiene ${preOutcome.previousSellos} sellos en nivel ${preOutcome.previousLabel}. Necesita ${preOutcome.metaSellos} para canjear.`,
+        'warning'
+      );
       return;
     }
 
+    setIsProcessingAction(true);
     try {
-      const clientRef = doc(collections.clientesFidelidad, selectedClient.id);
+      const clientRef = doc(db, 'clientes_fidelidad', String(selectedClient.id));
       const canjeId = `CANJE-${Date.now()}`;
-      const premioTexto = '1 Porción de Postre Gratis (6 Sellos)';
+      const nowIso = new Date().toISOString();
+      const canjeRef = doc(db, 'canjes_fidelidad', canjeId);
 
-      await updateDoc(clientRef, {
-        sellos: increment(-6),
-        premiosCanjeados: increment(1),
-        ultimoCanje: new Date().toISOString(),
-        updatedAt: serverTimestamp()
+      let finalOutcome = preOutcome;
+
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(clientRef);
+        const freshData = snap.exists() ? { id: snap.id, ...snap.data() } : selectedClient;
+        const outcome = computeRedemptionOutcome(freshData);
+        if (!outcome.canRedeem) {
+          throw new Error(`Sellos insuficientes (${outcome.previousSellos}/${outcome.metaSellos})`);
+        }
+        finalOutcome = outcome;
+
+        const existingPremios = Array.isArray(freshData.premiosRecibidos)
+          ? freshData.premiosRecibidos
+          : [];
+        const existingHistorial = Array.isArray(freshData.historial)
+          ? freshData.historial
+          : [];
+
+        const ascMessage =
+          outcome.nextNivel !== outcome.previousNivel
+            ? `Ascenso ${outcome.previousLabel} → ${outcome.nextLabel}`
+            : `Renovación ciclo ${outcome.nextLabel}`;
+
+        const nuevoPremioEntry = {
+          id: canjeId,
+          premio: outcome.premioTexto,
+          descripcion: `${outcome.premioTexto} (${ascMessage})`,
+          nivelCanjeado: outcome.previousNivel,
+          nivelNuevo: outcome.nextNivel,
+          sellosUsados: outcome.metaSellos,
+          empleado: perfil?.nombre || 'Colaborador',
+          sede,
+          fecha: nowIso.split('T')[0],
+          fechaIso: nowIso
+        };
+
+        const nuevoHistorialEntry = {
+          fecha: nowIso.split('T')[0],
+          hora: new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' }),
+          descripcion: `🎁 Premio canjeado (${ascMessage})`,
+          puntos: -outcome.metaSellos,
+          empleado: perfil?.nombre || 'Colaborador',
+          nivel: outcome.nextNivel,
+          tipo: 'canje'
+        };
+
+        tx.update(clientRef, {
+          sellos: outcome.remainingSellos,
+          nivel: outcome.nextNivel,
+          premiosCanjeados: Number(freshData.premiosCanjeados || 0) + 1,
+          ultimoCanje: nowIso,
+          premiosRecibidos: [...existingPremios, nuevoPremioEntry],
+          historial: [...existingHistorial, nuevoHistorialEntry],
+          updatedAt: serverTimestamp()
+        });
+
+        tx.set(canjeRef, {
+          id: canjeId,
+          clienteId: selectedClient.id,
+          telefono: selectedClient.telefono || freshData.telefono || selectedClient.id,
+          nombreCliente: selectedClient.nombre || freshData.nombre || 'Cliente Frecuente',
+          premio: outcome.premioTexto,
+          nivelAnterior: outcome.previousNivel,
+          nivelNuevo: outcome.nextNivel,
+          sellosDescontados: outcome.metaSellos,
+          metaSellos: outcome.metaSellos,
+          sellosRestantes: outcome.remainingSellos,
+          sede,
+          sedeNombre: SEDES[sede]?.nombre || 'Sede',
+          canjeadoPor: perfil?.nombre || 'Colaborador',
+          fecha: nowIso,
+          timestamp: serverTimestamp()
+        });
       });
 
-      const canjeRef = doc(collections.canjesFidelidad, canjeId);
-      await setDoc(canjeRef, {
-        id: canjeId,
-        clienteId: selectedClient.id,
-        telefono: selectedClient.telefono,
-        nombreCliente: selectedClient.nombre || 'Cliente Frecuente',
-        premio: premioTexto,
-        sede,
-        sedeNombre: SEDES[sede]?.nombre || 'Sede',
-        canjeadoPor: perfil?.nombre || 'Colaborador',
-        fecha: new Date().toISOString(),
-        timestamp: serverTimestamp()
-      });
-
-      showToast(`¡Premio canjeado con éxito para ${selectedClient.nombre || 'el cliente'}!`, 'success');
+      if (finalOutcome.nextNivel !== finalOutcome.previousNivel) {
+        showToast(
+          `🎉 ¡Premio canjeado! ${selectedClient.nombre || 'Cliente'} ascendió a nivel ${finalOutcome.nextLabel} (meta ${finalOutcome.nextMetaSellos} sellos).`,
+          'success'
+        );
+      } else {
+        showToast(
+          `🎉 ¡Premio Gold canjeado para ${selectedClient.nombre || 'el cliente'}! Ciclo renovado (${finalOutcome.remainingSellos}/${finalOutcome.nextMetaSellos}).`,
+          'success'
+        );
+      }
     } catch (err) {
       console.error('Error al canjear premio:', err);
       showToast('Error al canjear: ' + err.message, 'error');
+    } finally {
+      setIsProcessingAction(false);
     }
   };
 
   // Revertir Canje Erróneo (Exclusivo Dueño 👑)
   const handleRevertirCanje = async (canje) => {
     if (!isDueno) return;
-    if (!window.confirm(`¿Revertir y anular el canje de premio de "${canje.nombreCliente}"?\n\n✓ Se devolverán 6 sellos al cliente.\n✓ Se eliminará este registro de auditoría.`)) {
+    const sellosDevolver = Number(canje.sellosDescontados || canje.metaSellos || 6);
+    const nivelMsg = canje.nivelAnterior
+      ? `\n✓ El cliente regresará a nivel ${canje.nivelAnterior}.`
+      : '';
+
+    if (!window.confirm(`¿Revertir y anular el canje de premio de "${canje.nombreCliente}"?\n\n✓ Se devolverán ${sellosDevolver} sellos al cliente.${nivelMsg}\n✓ Se eliminará este registro de auditoría.`)) {
       return;
     }
 
     try {
       const batch = writeBatch(db);
 
-      // 1. Devolver 6 sellos al cliente
-      const clientRef = doc(collections.clientesFidelidad, canje.clienteId || canje.telefono);
-      batch.update(clientRef, {
-        sellos: increment(6),
+      // 1. Devolver sellos y nivel previo al cliente
+      const clientRef = doc(db, 'clientes_fidelidad', String(canje.clienteId || canje.telefono));
+      const revertPayload = {
+        sellos: increment(sellosDevolver),
         premiosCanjeados: increment(-1),
         updatedAt: serverTimestamp()
-      });
+      };
+      if (canje.nivelAnterior) {
+        revertPayload.nivel = canje.nivelAnterior;
+      }
+      batch.update(clientRef, revertPayload);
 
       // 2. Eliminar el registro de canje
-      const canjeRef = doc(collections.canjesFidelidad, canje.id);
+      const canjeRef = doc(db, 'canjes_fidelidad', String(canje.id));
       batch.delete(canjeRef);
 
       await batch.commit();
-      showToast('Canje revertido y 6 sellos devueltos al cliente', 'success');
+      showToast(`Canje revertido y ${sellosDevolver} sellos devueltos al cliente`, 'success');
     } catch (err) {
       console.error('Error al revertir canje:', err);
       showToast('Error al revertir: ' + err.message, 'error');
     }
   };
 
-  // Agregar Sello Manual (+1 Visita)
+  // Agregar Sello Manual (+1 Visita) preservando stamps/sellos y evaluando meta del nivel
   const handleAgregarSelloManual = async (cliente) => {
+    if (!cliente || isProcessingAction) return;
+    setIsProcessingAction(true);
     try {
-      const clientRef = doc(collections.clientesFidelidad, cliente.id);
-      await updateDoc(clientRef, {
-        sellos: increment(1),
-        totalVisitas: increment(1),
-        ultimaVisita: new Date().toISOString(),
-        updatedAt: serverTimestamp()
+      const clientRef = doc(db, 'clientes_fidelidad', String(cliente.id));
+      const nowIso = new Date().toISOString();
+      let resultInfo = null;
+
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(clientRef);
+        const freshData = snap.exists() ? { id: snap.id, ...snap.data() } : cliente;
+        const config = getLoyaltyConfig(freshData);
+        const currentSellos = getClientStamps(freshData);
+        const nextSellos = currentSellos + 1;
+        const existingHistorial = Array.isArray(freshData.historial) ? freshData.historial : [];
+
+        const entry = {
+          fecha: nowIso.split('T')[0],
+          hora: new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' }),
+          descripcion: '+1 sello asignado manualmente',
+          puntos: 1,
+          empleado: perfil?.nombre || 'Colaborador',
+          nivel: config.nivel,
+          tipo: 'manual'
+        };
+
+        tx.update(clientRef, {
+          sellos: nextSellos,
+          nivel: config.nivel,
+          totalVisitas: Number(freshData.totalVisitas || 0) + 1,
+          ultimaVisita: nowIso,
+          historial: [...existingHistorial, entry],
+          updatedAt: serverTimestamp()
+        });
+
+        resultInfo = {
+          nombre: freshData.nombre || cliente.nombre || cliente.telefono,
+          nextSellos,
+          metaSellos: config.metaSellos,
+          label: config.label,
+          unlocked: currentSellos < config.metaSellos && nextSellos >= config.metaSellos,
+          ready: nextSellos >= config.metaSellos
+        };
       });
-      showToast(`+1 Sello asignado a ${cliente.nombre || cliente.telefono}`, 'success');
+
+      if (resultInfo?.unlocked) {
+        showToast(
+          `🎁 ¡${resultInfo.nombre} completó ${resultInfo.nextSellos}/${resultInfo.metaSellos} sellos (${resultInfo.label})! Ya puede canjear su premio.`,
+          'success'
+        );
+      } else {
+        showToast(
+          `+1 Sello asignado a ${resultInfo?.nombre} (${resultInfo?.nextSellos}/${resultInfo?.metaSellos} • ${resultInfo?.label})`,
+          'success'
+        );
+      }
     } catch (err) {
       console.error('Error al agregar sello:', err);
       showToast('Error: ' + err.message, 'error');
+    } finally {
+      setIsProcessingAction(false);
     }
   };
 
@@ -191,7 +343,7 @@ export const FidelidadView = () => {
     }
 
     try {
-      await deleteDoc(doc(collections.clientesFidelidad, cliente.id));
+      await deleteDoc(doc(db, 'clientes_fidelidad', String(cliente.id)));
       if (selectedClient?.id === cliente.id) setSelectedClient(null);
       showToast('Cliente eliminado del programa de fidelidad', 'success');
     } catch (err) {
@@ -205,9 +357,9 @@ export const FidelidadView = () => {
     setEditingClient(cliente);
     setEditClientName(cliente.nombre || '');
     setEditClientPhone(cliente.telefono || '');
-    setEditClientSellos(cliente.sellos || 0);
+    setEditClientSellos(getClientStamps(cliente));
     setEditClientBirthday(cliente.cumpleanos || '');
-    setEditClientLevel(cliente.nivel || 'Clásico');
+    setEditClientLevel(normalizeLoyaltyLevel(cliente));
   };
 
   // Guardar Cambios del Cliente
@@ -216,18 +368,21 @@ export const FidelidadView = () => {
     if (!editingClient || !isDueno) return;
 
     try {
-      const cliRef = doc(collections.clientesFidelidad, editingClient.id);
+      const cliRef = doc(db, 'clientes_fidelidad', String(editingClient.id));
+      const normalizedNivel = normalizeLoyaltyLevel(editClientLevel);
+      const parsedSellos = Math.max(0, parseInt(editClientSellos, 10) || 0);
+
       await updateDoc(cliRef, {
         nombre: editClientName.trim() || 'Cliente Frecuente',
         telefono: editClientPhone.trim(),
-        sellos: parseInt(editClientSellos, 10) || 0,
+        sellos: parsedSellos,
         cumpleanos: editClientBirthday.trim(),
-        nivel: editClientLevel,
+        nivel: normalizedNivel,
         editadoPor: perfil.nombre,
         updatedAt: serverTimestamp()
       });
 
-      showToast('Datos del cliente actualizados', 'success');
+      showToast('Datos y nivel del cliente actualizados', 'success');
       setEditingClient(null);
     } catch (err) {
       console.error('Error al editar cliente:', err);
@@ -245,13 +400,14 @@ export const FidelidadView = () => {
     }
 
     try {
-      const cliRef = doc(collections.clientesFidelidad, phone);
+      const cliRef = doc(db, 'clientes_fidelidad', phone);
+      const normalizedNivel = normalizeLoyaltyLevel(newClientLevel);
       const newCli = {
         id: phone,
         telefono: phone,
         nombre: newClientName.trim() || 'Cliente Frecuente',
         cumpleanos: newClientBirthday.trim(),
-        nivel: newClientLevel || 'Clásico',
+        nivel: normalizedNivel,
         sellos: 1,
         totalVisitas: 1,
         premiosCanjeados: 0,
@@ -265,6 +421,7 @@ export const FidelidadView = () => {
             descripcion: 'Registro inicial (+1 sello de bienvenida)',
             puntos: 1,
             empleado: perfil?.nombre || 'Colaborador',
+            nivel: normalizedNivel,
             tipo: 'registro'
           }
         ],
@@ -276,7 +433,7 @@ export const FidelidadView = () => {
       setNewClientPhone('');
       setNewClientName('');
       setNewClientBirthday('');
-      setNewClientLevel('Clásico');
+      setNewClientLevel('CLASICA');
       showToast(`¡Cliente ${newCli.nombre} registrado con 1 sello de bienvenida!`, 'success');
     } catch (err) {
       console.error('Error al crear cliente:', err);
@@ -308,8 +465,8 @@ export const FidelidadView = () => {
               <h2 className="text-xl md:text-2xl font-serif font-bold mt-1">
                 Programa de Clientes & Fidelidad
               </h2>
-              <p className="text-xs text-pink-100 mt-0.5">
-                Por cada visita o compra acumulan 1 sello • 6 sellos = 1 porción gratis de torta
+              <p className="text-xs text-pink-100 mt-0.5 font-medium">
+                Clásica: premio en la 7ma • Black: premio en la 10ma • Gold: premio en la 14va
               </p>
             </div>
           </div>
@@ -356,8 +513,9 @@ export const FidelidadView = () => {
               ) : (
                 filteredClients.map((cli) => {
                   const isSelected = selectedClient?.id === cli.id;
-                  const sellosCount = cli.sellos || 0;
-                  const canRedeem = sellosCount >= 6;
+                  const cliConfig = getLoyaltyConfig(cli);
+                  const sellosCount = getClientStamps(cli);
+                  const canRedeem = sellosCount >= cliConfig.metaSellos;
 
                   return (
                     <button
@@ -368,7 +526,13 @@ export const FidelidadView = () => {
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-9 h-9 rounded-full bg-purple-100 text-purple-700 flex items-center justify-center font-bold text-xs flex-shrink-0">
+                        <div className={`w-9 h-9 rounded-full flex items-center justify-center font-bold text-xs flex-shrink-0 ${
+                          cliConfig.nivel === 'GOLD'
+                            ? 'bg-amber-200 text-amber-950'
+                            : cliConfig.nivel === 'BLACK'
+                            ? 'bg-slate-900 text-amber-300'
+                            : 'bg-purple-100 text-purple-700'
+                        }`}>
                           {cli.nombre ? cli.nombre.charAt(0).toUpperCase() : 'C'}
                         </div>
                         <div className="min-w-0">
@@ -379,30 +543,28 @@ export const FidelidadView = () => {
                             <span className="text-[11px] text-slate-500 font-mono">
                               {cli.telefono}
                             </span>
+                            <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded-md uppercase ${cliConfig.badgeStyle}`}>
+                              {cliConfig.label}
+                            </span>
                             {cli.cumpleanos && (
                               <span className="text-[10px] bg-pink-100 text-pink-700 font-bold px-1.5 py-0.2 rounded-md flex items-center gap-0.5">
                                 🎂 {cli.cumpleanos}
-                              </span>
-                            )}
-                            {cli.nivel && cli.nivel.toLowerCase() !== 'clásico' && (
-                              <span className="text-[9px] bg-amber-100 text-amber-800 font-extrabold px-1.5 py-0.2 rounded-md uppercase">
-                                {cli.nivel}
                               </span>
                             )}
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 flex-shrink-0 ml-2">
+                      <div className="flex items-center gap-1.5 flex-shrink-0 ml-2">
                         {canRedeem && (
-                          <span className="text-[10px] font-extrabold bg-gold-400/20 text-gold-700 border border-gold-400/40 px-1.5 py-0.2 rounded-full animate-pulse">
+                          <span className="text-[10px] font-extrabold bg-gold-400/20 text-gold-700 border border-gold-400/40 px-1.5 py-0.5 rounded-full animate-pulse">
                             ¡Premio!
                           </span>
                         )}
-                        <span className={`font-extrabold text-sm px-2 py-0.5 rounded-lg ${
+                        <span className={`font-extrabold text-xs sm:text-sm px-2 py-0.5 rounded-lg whitespace-nowrap ${
                           canRedeem ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'
                         }`}>
-                          {sellosCount}/6
+                          {sellosCount}/{cliConfig.metaSellos}
                         </span>
                       </div>
                     </button>
@@ -426,11 +588,9 @@ export const FidelidadView = () => {
                     <span className="text-xs font-bold uppercase tracking-wider text-purple-700 bg-purple-100 px-3 py-0.5 rounded-full border border-purple-200">
                       Tarjeta de Fidelidad Activa
                     </span>
-                    {selectedClient.nivel && (
-                      <span className="text-xs font-extrabold uppercase bg-amber-100 text-amber-900 border border-amber-200 px-2.5 py-0.5 rounded-full">
-                        Nivel {selectedClient.nivel}
-                      </span>
-                    )}
+                    <span className={`text-xs font-extrabold uppercase px-3 py-0.5 rounded-full ${selectedConfig.headerBadgeStyle}`}>
+                      Nivel {selectedConfig.label} • Meta {selectedConfig.metaSellos}
+                    </span>
                   </div>
 
                   <h3 className="text-2xl font-serif font-bold text-slate-900 mt-1">
@@ -456,7 +616,7 @@ export const FidelidadView = () => {
                   {/* BOTÓN VER HISTORIAL */}
                   <button
                     onClick={() => setShowHistoryModal(true)}
-                    className="px-3.5 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 font-extrabold text-xs border border-purple-200 transition-all flex items-center gap-1.5 shadow-sm active:scale-95"
+                    className="px-3.5 py-2.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 font-extrabold text-xs border border-purple-200 transition-all flex items-center gap-1.5 shadow-sm active:scale-95 min-h-[42px]"
                   >
                     <Clock className="w-3.5 h-3.5" />
                     <span>📜 Ver Historial</span>
@@ -465,9 +625,10 @@ export const FidelidadView = () => {
                   {/* +1 Sello */}
                   <button
                     onClick={() => handleAgregarSelloManual(selectedClient)}
-                    className="px-3 py-2 rounded-xl bg-pink-50 hover:bg-pink-100 text-brand-700 font-bold text-xs border border-pink-200 transition-all flex items-center gap-1 shadow-sm active:scale-95"
+                    disabled={isProcessingAction}
+                    className="px-4 py-2.5 rounded-xl bg-pink-50 hover:bg-pink-100 disabled:opacity-50 text-brand-700 font-extrabold text-xs border border-pink-200 transition-all flex items-center gap-1.5 shadow-sm active:scale-95 min-h-[42px]"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-4 h-4" />
                     <span>+1 Sello</span>
                   </button>
 
@@ -477,54 +638,78 @@ export const FidelidadView = () => {
                       <button
                         onClick={() => handleOpenEditClient(selectedClient)}
                         title="Editar cliente (Solo Dueño)"
-                        className="p-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition-all shadow-sm"
+                        className="p-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition-all shadow-sm min-h-[42px] min-w-[42px] flex items-center justify-center"
                       >
-                        <Edit3 className="w-3.5 h-3.5" />
+                        <Edit3 className="w-4 h-4" />
                       </button>
                       <button
                         onClick={() => handleDeleteClient(selectedClient)}
                         title="Eliminar cliente (Solo Dueño)"
-                        className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition-all shadow-sm"
+                        className="p-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition-all shadow-sm min-h-[42px] min-w-[42px] flex items-center justify-center"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </>
                   )}
                 </div>
               </div>
 
-              {/* Los 6 Sellos Visuales */}
-              <div className="bg-slate-50 rounded-2xl p-5 border border-slate-200 mb-6">
-                <div className="flex items-center justify-between mb-3">
-                  <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                    Sellos Acumulados: {selectedClient.sellos || 0} de 6
+              {/* Sellos Visuales Dinámicos (7 Clásica / 10 Black / 14 Gold) */}
+              <div className="bg-slate-50 rounded-2xl p-4 sm:p-5 border border-slate-200 mb-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-3.5">
+                  <span className="text-xs font-extrabold text-slate-800 uppercase tracking-wider">
+                    SELLOS ACUMULADOS: {selectedSellos} DE {selectedConfig.metaSellos}
                   </span>
                   <span className="text-xs font-extrabold text-brand-700">
-                    {selectedClient.sellos >= 6 ? '¡Completado para canjear!' : `Faltan ${6 - (selectedClient.sellos || 0)} sellos`}
+                    {selectedCanRedeem
+                      ? '¡Completado para canjear!'
+                      : `Faltan ${selectedConfig.metaSellos - selectedSellos} sello(s) para premio`}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-6 gap-2 sm:gap-3">
-                  {[1, 2, 3, 4, 5, 6].map((num) => {
-                    const isStamped = (selectedClient.sellos || 0) >= num;
-                    const isPrizeSlot = num === 6;
+                <div
+                  className={`grid gap-2 sm:gap-3 ${
+                    selectedConfig.metaSellos === 7
+                      ? 'grid-cols-4 sm:grid-cols-7'
+                      : 'grid-cols-4 sm:grid-cols-5 lg:grid-cols-7'
+                  }`}
+                >
+                  {Array.from({ length: selectedConfig.metaSellos }, (_, idx) => idx + 1).map((num) => {
+                    const isStamped = selectedSellos >= num;
+                    const isPrizeSlot = num === selectedConfig.metaSellos;
 
                     return (
                       <div
                         key={num}
-                        className={`aspect-square rounded-2xl flex flex-col items-center justify-center p-2 text-center transition-all ${
+                        className={`aspect-square rounded-2xl flex flex-col items-center justify-center p-1.5 sm:p-2 text-center transition-all ${
                           isStamped
-                            ? 'bg-gradient-to-tr from-brand-700 to-pink-500 text-white shadow-md shadow-brand-500/30 scale-105'
+                            ? isPrizeSlot
+                              ? 'bg-gradient-to-tr from-amber-500 via-yellow-400 to-amber-500 text-slate-950 shadow-md shadow-amber-500/30 scale-[1.03] ring-2 ring-amber-300'
+                              : selectedConfig.nivel === 'BLACK'
+                              ? 'bg-gradient-to-tr from-slate-900 to-slate-700 text-amber-300 shadow-md shadow-slate-900/25'
+                              : selectedConfig.nivel === 'GOLD'
+                              ? 'bg-gradient-to-tr from-amber-500 to-yellow-500 text-amber-950 shadow-md shadow-amber-500/25'
+                              : 'bg-gradient-to-tr from-brand-700 to-pink-500 text-white shadow-md shadow-brand-500/25'
                             : isPrizeSlot
-                            ? 'bg-gold-50 border-2 border-dashed border-gold-400 text-gold-700'
+                            ? 'bg-amber-50 border-2 border-dashed border-amber-400 text-amber-700'
                             : 'bg-white border-2 border-dashed border-slate-200 text-slate-300'
                         }`}
                       >
-                        <span className="text-xl sm:text-2xl mb-1">
+                        <span className="text-lg sm:text-xl leading-none mb-1">
                           {isStamped ? (isPrizeSlot ? '🎁' : '🧁') : isPrizeSlot ? '🎁' : '⭕'}
                         </span>
-                        <span className={`text-[10px] font-bold ${isStamped ? 'text-white' : 'text-slate-400'}`}>
-                          {num === 6 ? '¡Premio!' : `Sello ${num}`}
+                        <span
+                          className={`text-[10px] font-extrabold leading-tight ${
+                            isStamped
+                              ? selectedConfig.nivel === 'GOLD' || isPrizeSlot
+                                ? 'text-slate-950'
+                                : 'text-white'
+                              : isPrizeSlot
+                              ? 'text-amber-700'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {isPrizeSlot ? '¡Premio!' : `Sello ${num}`}
                         </span>
                       </div>
                     );
@@ -533,30 +718,34 @@ export const FidelidadView = () => {
               </div>
 
               {/* Botón de Canje de Premio */}
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-4 p-4 rounded-2xl bg-gradient-to-r from-amber-50 to-pink-50 border border-amber-200">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 p-4 rounded-2xl bg-gradient-to-r from-amber-50 to-pink-50 border border-amber-200">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-gold-500 text-slate-950 flex items-center justify-center text-xl shadow-sm">
+                  <div className="w-10 h-10 rounded-xl bg-gold-500 text-slate-950 flex items-center justify-center text-xl shadow-sm shrink-0">
                     🎁
                   </div>
                   <div>
-                    <h4 className="font-bold text-slate-900 text-sm">Canje de Porción Gratis</h4>
-                    <p className="text-xs text-slate-500">
-                      Válido para 1 porción de torta, cheesecake o pie a elección en vitrina.
+                    <h4 className="font-bold text-slate-900 text-sm">
+                      Canje de Porción Gratis ({selectedConfig.label})
+                    </h4>
+                    <p className="text-xs text-slate-600">
+                      {selectedConfig.siguienteNivel !== selectedConfig.nivel
+                        ? `Al canjear obtienes 1 porción gratis y asciendes automáticamente a Nivel ${selectedNextConfig.label} (${selectedNextConfig.metaSellos} sellos).`
+                        : 'Al canjear obtienes 1 porción gratis y continúas acumulando en Nivel Gold (ciclos de 14 sellos).'}
                     </p>
                   </div>
                 </div>
 
                 <button
                   onClick={handleCanjearPremio}
-                  disabled={(selectedClient.sellos || 0) < 6}
-                  className={`px-5 py-3 rounded-xl font-extrabold text-xs shadow-md transition-all flex items-center gap-2 whitespace-nowrap active:scale-95 ${
-                    (selectedClient.sellos || 0) >= 6
+                  disabled={!selectedCanRedeem || isProcessingAction}
+                  className={`px-5 py-3.5 rounded-xl font-extrabold text-xs shadow-md transition-all flex items-center justify-center gap-2 whitespace-nowrap active:scale-95 min-h-[46px] ${
+                    selectedCanRedeem && !isProcessingAction
                       ? 'bg-gradient-to-r from-gold-500 to-amber-600 text-slate-950 shadow-gold-500/30 cursor-pointer animate-pulse'
                       : 'bg-slate-200 text-slate-400 cursor-not-allowed'
                   }`}
                 >
                   <Award className="w-4 h-4" />
-                  <span>🎁 Canjear Premio Ahora</span>
+                  <span>🎁 Canjear Premio</span>
                 </button>
               </div>
 
@@ -654,11 +843,9 @@ export const FidelidadView = () => {
                   <span className="text-xs font-bold uppercase tracking-wider text-purple-700 bg-purple-100 px-2.5 py-0.5 rounded-full">
                     Historial del Cliente
                   </span>
-                  {selectedClient.nivel && (
-                    <span className="text-xs font-extrabold uppercase bg-amber-100 text-amber-900 px-2 py-0.5 rounded-full">
-                      {selectedClient.nivel}
-                    </span>
-                  )}
+                  <span className={`text-xs font-extrabold uppercase px-2.5 py-0.5 rounded-full ${selectedConfig.badgeStyle}`}>
+                    {selectedConfig.label}
+                  </span>
                 </div>
                 <h3 className="font-serif font-bold text-xl text-slate-900 mt-1">
                   {selectedClient.nombre || 'Cliente Frecuente'}
@@ -682,7 +869,9 @@ export const FidelidadView = () => {
             <div className="grid grid-cols-3 gap-2 py-3 border-b border-slate-100 text-center text-xs">
               <div className="bg-purple-50/60 p-2 rounded-xl">
                 <span className="text-slate-500 text-[10px] block">Sellos Actuales</span>
-                <span className="text-base font-extrabold text-purple-700">{selectedClient.sellos || 0} / 6</span>
+                <span className="text-base font-extrabold text-purple-700">
+                  {selectedSellos} / {selectedConfig.metaSellos}
+                </span>
               </div>
               <div className="bg-brand-50/60 p-2 rounded-xl">
                 <span className="text-slate-500 text-[10px] block">Visitas Registradas</span>
@@ -827,26 +1016,30 @@ export const FidelidadView = () => {
                 <select
                   value={editClientLevel}
                   onChange={(e) => setEditClientLevel(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold focus:outline-none focus:border-brand-500"
                 >
-                  <option value="Clásico">Clásico</option>
-                  <option value="Black">Black</option>
-                  <option value="Gold">Gold</option>
+                  {LOYALTY_LEVEL_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </div>
 
               <div>
-                <label className="font-bold text-slate-700 block mb-1">Sellos Acumulados (0 a 6)</label>
+                <label className="font-bold text-slate-700 block mb-1">
+                  Sellos Acumulados (Meta del nivel: {getLoyaltyConfig(editClientLevel).metaSellos} sellos)
+                </label>
                 <input
                   type="number"
                   min={0}
-                  max={6}
+                  max={99}
                   value={editClientSellos}
                   onChange={(e) => setEditClientSellos(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold text-purple-700 focus:outline-none focus:border-brand-500"
                 />
                 <span className="text-[10px] text-slate-400 mt-1 block">
-                  Ajuste manual de sellos acumulados
+                  Ajuste manual de sellos acumulados (sin límite fijo de 6)
                 </span>
               </div>
 
