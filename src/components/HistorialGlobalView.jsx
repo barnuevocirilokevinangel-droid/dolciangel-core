@@ -51,12 +51,6 @@ export const HistorialGlobalView = () => {
   const [searchTerm, setSearchTerm] = useState('');
 
   // Modales de Edición Exclusiva para Dueño 👑
-  const [editingGasto, setEditingGasto] = useState(null);
-  const [editGastoMonto, setEditGastoMonto] = useState('');
-  const [editGastoMotivo, setEditGastoMotivo] = useState('Insumos');
-  const [editGastoDetalle, setEditGastoDetalle] = useState('');
-  const [editGastoResponsable, setEditGastoResponsable] = useState('');
-
   const [editingKardex, setEditingKardex] = useState(null);
   const [editKardexMotivo, setEditKardexMotivo] = useState('');
   const [editKardexJustificacion, setEditKardexJustificacion] = useState('');
@@ -102,58 +96,6 @@ export const HistorialGlobalView = () => {
       return matchSede && matchSearch;
     });
   }, [canjesAuditados, filterSede, searchTerm]);
-
-  // ANULAR / BORRAR GASTO (Dueño 👑)
-  const handleDeleteGasto = async (mov) => {
-    if (!isDueno) return;
-    if (!window.confirm(`¿Estás seguro de eliminar el registro de gasto "${mov.motivo}" por S/ ${mov.monto?.toFixed(2)}?\n\nEsta acción es irreversible.`)) {
-      return;
-    }
-    try {
-      await deleteDoc(doc(collections.movimientosCaja, mov.id));
-      showToast('Gasto eliminado del historial', 'success');
-    } catch (err) {
-      console.error('Error al eliminar gasto:', err);
-      showToast('Error: ' + err.message, 'error');
-    }
-  };
-
-  // EDITAR GASTO (Dueño 👑)
-  const handleOpenEditGasto = (mov) => {
-    if (!isDueno) return;
-    setEditingGasto(mov);
-    setEditGastoMonto(mov.monto?.toString() || '');
-    setEditGastoMotivo(mov.motivo || 'Insumos');
-    setEditGastoDetalle(mov.detalle || '');
-    setEditGastoResponsable(mov.responsable || '');
-  };
-
-  const handleSaveEditGasto = async (e) => {
-    e.preventDefault();
-    if (!editingGasto) return;
-    const montoNum = parseFloat(editGastoMonto);
-    if (isNaN(montoNum) || montoNum <= 0) {
-      showToast('Ingresa un monto válido', 'error');
-      return;
-    }
-    try {
-      const movRef = doc(collections.movimientosCaja, editingGasto.id);
-      await updateDoc(movRef, {
-        monto: montoNum,
-        motivo: editGastoMotivo,
-        detalle: editGastoDetalle.trim(),
-        responsable: editGastoResponsable.trim() || editingGasto.responsable,
-        editadoPor: perfil.nombre,
-        fechaEdicion: new Date().toISOString(),
-        updatedAt: serverTimestamp()
-      });
-      showToast('Gasto actualizado exitosamente', 'success');
-      setEditingGasto(null);
-    } catch (err) {
-      console.error('Error al editar gasto:', err);
-      showToast('Error: ' + err.message, 'error');
-    }
-  };
 
   // ANULAR / BORRAR MOVIMIENTO KARDEX (Dueño 👑)
   const handleDeleteKardex = async (item) => {
@@ -373,46 +315,33 @@ export const HistorialGlobalView = () => {
                             </span>
                           </div>
 
-                          {mov.detalle && (
+                          {mov.descripcion && (
+                            <p className="text-xs text-slate-600 mt-0.5">{mov.descripcion}</p>
+                          )}
+                          {!mov.descripcion && mov.detalle && (
                             <p className="text-xs text-slate-600 mt-0.5">{mov.detalle}</p>
                           )}
 
-                          <div className="flex items-center gap-3 text-[11px] text-slate-400 mt-1">
-                            <span>👤 {mov.responsable || 'Colaborador'}</span>
+                          <div className="flex items-center gap-3 text-[11px] text-slate-400 mt-1 flex-wrap">
+                            <span>👤 Por: {mov.operadorNombre || mov.responsable || 'Colaborador'}</span>
                             <span>•</span>
                             <span>📅 {mov.fecha ? new Date(mov.fecha).toLocaleString('es-PE') : 'Hoy'}</span>
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between sm:justify-end gap-4 self-end sm:self-auto">
+                      <div className="flex items-center justify-between sm:justify-end gap-3 self-end sm:self-auto">
                         <div className="text-right">
                           <span className={`text-base font-extrabold font-mono ${
-                            isGasto ? 'text-rose-600' : 'text-emerald-700'
+                            isGasto || mov.tipo === 'ANULACION_VENTA' ? 'text-rose-600' : 'text-emerald-700'
                           }`}>
-                            {isGasto ? '-' : '+'} S/ {Number(mov.monto || 0).toFixed(2)}
+                            {isGasto || mov.tipo === 'ANULACION_VENTA' ? '-' : '+'} S/ {Number(mov.monto || 0).toFixed(2)}
                           </span>
                         </div>
 
-                        {/* ACCIONES EXCLUSIVAS DEL DUEÑO 👑 */}
-                        {isDueno && isGasto && (
-                          <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200">
-                            <button
-                              onClick={() => handleOpenEditGasto(mov)}
-                              title="Editar gasto (Solo Dueño)"
-                              className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 transition-colors"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={() => handleDeleteGasto(mov)}
-                              title="Eliminar gasto (Solo Dueño)"
-                              className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        )}
+                        <span className="text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-100 text-slate-500 border border-slate-200">
+                          🔒 Inmutable
+                        </span>
                       </div>
                     </div>
                   );
@@ -611,88 +540,6 @@ export const HistorialGlobalView = () => {
                 ))
               )}
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Editar Gasto (Solo Dueño 👑) */}
-      {editingGasto && (
-        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 shadow-2xl border border-pink-100 w-full max-w-sm">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="font-serif font-bold text-lg text-slate-900 flex items-center gap-2">
-                <Crown className="w-4 h-4 text-gold-500" />
-                <span>Editar Gasto de Caja</span>
-              </h3>
-              <button onClick={() => setEditingGasto(null)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveEditGasto} className="space-y-3.5 text-xs">
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Monto (S/.)</label>
-                <input
-                  type="number"
-                  step="0.10"
-                  value={editGastoMonto}
-                  onChange={(e) => setEditGastoMonto(e.target.value)}
-                  required
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold focus:outline-none focus:border-brand-500"
-                />
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Motivo</label>
-                <select
-                  value={editGastoMotivo}
-                  onChange={(e) => setEditGastoMotivo(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500"
-                >
-                  <option value="Insumos">Insumos y Compras de Cocina</option>
-                  <option value="Delivery">Delivery / Mensajería</option>
-                  <option value="Servicios">Servicios / Limpieza</option>
-                  <option value="Personal">Adelanto / Pago Personal</option>
-                  <option value="Otro">Otro Gasto Operativo</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Detalle / Justificación</label>
-                <textarea
-                  value={editGastoDetalle}
-                  onChange={(e) => setEditGastoDetalle(e.target.value)}
-                  rows={2}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500"
-                />
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Responsable</label>
-                <input
-                  type="text"
-                  value={editGastoResponsable}
-                  onChange={(e) => setEditGastoResponsable(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500"
-                />
-              </div>
-
-              <div className="flex gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingGasto(null)}
-                  className="flex-1 py-2 rounded-xl border border-slate-200 text-slate-600 font-bold hover:bg-slate-50"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 py-2 rounded-xl bg-brand-700 hover:bg-brand-800 text-white font-bold shadow-md shadow-brand-700/20"
-                >
-                  Guardar
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}

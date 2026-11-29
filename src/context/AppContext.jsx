@@ -220,6 +220,7 @@ export const AppProvider = ({ children }) => {
   const [movimientosCaja, setMovimientosCaja] = useState([]);
   const [kardex, setKardex] = useState([]);
   const [clientesFidelidad, setClientesFidelidad] = useState([]);
+  const [historialFidelidad, setHistorialFidelidad] = useState([]);
   const [insumosProduccion, setInsumosProduccion] = useState([]);
   const [recetasCosteo, setRecetasCosteo] = useState([]);
   const [costeoTargetProductId, setCosteoTargetProductId] = useState(null);
@@ -328,7 +329,7 @@ export const AppProvider = ({ children }) => {
     });
 
     // MOVIMIENTOS CAJA
-    const qMovs = query(collections.movimientosCaja, orderBy('fecha', 'desc'), limit(100));
+    const qMovs = query(collections.movimientosCaja, orderBy('fecha', 'desc'), limit(300));
     const unsubMovs = onSnapshot(qMovs, (snapshot) => {
       const movs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
       setMovimientosCaja(movs);
@@ -351,6 +352,15 @@ export const AppProvider = ({ children }) => {
       setClientesFidelidad(cli);
     }, (error) => {
       console.error('Error al escuchar clientes de fidelidad:', error);
+    });
+
+    // HISTORIAL AUDITABLE DE FIDELIDAD
+    const qHistFid = query(collections.historialFidelidad, orderBy('fecha', 'desc'), limit(300));
+    const unsubHistFid = onSnapshot(qHistFid, (snapshot) => {
+      const logs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+      setHistorialFidelidad(logs);
+    }, (error) => {
+      console.warn('Aviso al escuchar historial_fidelidad:', error);
     });
 
     // INSUMOS DE PRODUCCIÓN (Módulo Costeo)
@@ -376,6 +386,7 @@ export const AppProvider = ({ children }) => {
       unsubMovs();
       unsubKardex();
       unsubClientes();
+      unsubHistFid();
       unsubInsumos();
       unsubRecetas();
     };
@@ -837,8 +848,9 @@ export const AppProvider = ({ children }) => {
             });
           }
 
-          // Fidelidad
+          // Fidelidad + Bitácora inmutable historial_fidelidad
           if (cliRef) {
+            const compCode = ventaDocData.comprobante?.codigoCompleto || saleId;
             if (cliSnap?.exists()) {
               const cliData = cliSnap.data() || {};
               const config = getLoyaltyConfig(cliData);
@@ -854,6 +866,29 @@ export const AppProvider = ({ children }) => {
                 ultimaVisita: nowIso,
                 nombre: resolvedNombre,
                 updatedAt: serverTimestamp()
+              });
+
+              const fidLogId = `HF-${saleId}`;
+              tx.set(doc(db, 'historial_fidelidad', fidLogId), {
+                id: fidLogId,
+                clienteId: telClean,
+                clienteNombre: resolvedNombre,
+                clienteTelefono: telClean,
+                accion: 'SELLO_POS',
+                detalle: `+1 sello por venta ${compCode} (S/ ${finalTotal.toFixed(2)}) • ${nextSellos}/${config.metaSellos}`,
+                sellosAntes: prevSellos,
+                sellosDespues: nextSellos,
+                nivelAntes: config.nivel,
+                nivelDespues: config.nivel,
+                ventaId: saleId,
+                comprobanteCodigo: compCode,
+                ventaMonto: finalTotal,
+                sede,
+                sedeNombre: SEDES[sede]?.nombre || sede,
+                operadorNombre: perfil?.nombre || 'Colaborador',
+                operadorRol: perfil?.rol || 'Colaborador',
+                fecha: nowIso,
+                timestamp: serverTimestamp()
               });
 
               loyaltyFeedback = {
@@ -884,6 +919,49 @@ export const AppProvider = ({ children }) => {
                 updatedAt: serverTimestamp()
               });
 
+              const regLogId = `HF-REG-${saleId}`;
+              tx.set(doc(db, 'historial_fidelidad', regLogId), {
+                id: regLogId,
+                clienteId: telClean,
+                clienteNombre: resolvedNombre,
+                clienteTelefono: telClean,
+                accion: 'REGISTRO_CLIENTE',
+                detalle: `Alta automática de cliente desde venta POS ${compCode}`,
+                sellosAntes: 0,
+                sellosDespues: 0,
+                nivelAntes: config.nivel,
+                nivelDespues: config.nivel,
+                sede,
+                sedeNombre: SEDES[sede]?.nombre || sede,
+                operadorNombre: perfil?.nombre || 'Colaborador',
+                operadorRol: perfil?.rol || 'Colaborador',
+                fecha: nowIso,
+                timestamp: serverTimestamp()
+              });
+
+              const fidLogId = `HF-${saleId}`;
+              tx.set(doc(db, 'historial_fidelidad', fidLogId), {
+                id: fidLogId,
+                clienteId: telClean,
+                clienteNombre: resolvedNombre,
+                clienteTelefono: telClean,
+                accion: 'SELLO_POS',
+                detalle: `+1 sello por primera compra ${compCode} (S/ ${finalTotal.toFixed(2)}) • 1/${config.metaSellos}`,
+                sellosAntes: 0,
+                sellosDespues: 1,
+                nivelAntes: config.nivel,
+                nivelDespues: config.nivel,
+                ventaId: saleId,
+                comprobanteCodigo: compCode,
+                ventaMonto: finalTotal,
+                sede,
+                sedeNombre: SEDES[sede]?.nombre || sede,
+                operadorNombre: perfil?.nombre || 'Colaborador',
+                operadorRol: perfil?.rol || 'Colaborador',
+                fecha: new Date(Date.now() + 1).toISOString(),
+                timestamp: serverTimestamp()
+              });
+
               loyaltyFeedback = {
                 telefono: telClean,
                 nombre: resolvedNombre,
@@ -897,21 +975,28 @@ export const AppProvider = ({ children }) => {
             }
           }
 
-          // Caja efectivo
-          if (metodoPago === 'EFECTIVO' && sesionCaja) {
-            const movCajaRef = doc(db, 'movimientos_caja', `MC-${saleId}`);
-            tx.set(movCajaRef, {
-              id: `MC-${saleId}`,
-              sesionId: sesionCaja.id,
-              fecha: nowIso,
-              timestamp: serverTimestamp(),
-              sede,
-              tipo: 'VENTA_EFECTIVO',
-              monto: finalTotal,
-              descripcion: `Venta POS en Efectivo ${saleId} (${targetAccount.name})`,
-              responsable: perfil.nombre
-            });
-          }
+          // Auditoría inmutable en movimientos_caja para TODA venta POS (Efectivo y Digital)
+          const movTipo = metodoPago === 'EFECTIVO' ? 'VENTA_EFECTIVO' : 'VENTA_DIGITAL';
+          const compCode = ventaDocData.comprobante?.codigoCompleto || saleId;
+          const movCajaRef = doc(db, 'movimientos_caja', `MC-${saleId}`);
+          tx.set(movCajaRef, {
+            id: `MC-${saleId}`,
+            cajaSesionId: sesionCaja?.id || null,
+            sesionId: sesionCaja?.id || null,
+            fecha: nowIso,
+            timestamp: serverTimestamp(),
+            sede,
+            tipo: movTipo,
+            metodoPago,
+            ventaId: saleId,
+            comprobanteCodigo: compCode,
+            monto: finalTotal,
+            motivo: `Venta ${compCode} (${metodoPago})`,
+            descripcion: `Venta POS ${compCode} • ${metodoPago} (${targetAccount.name})`,
+            operadorNombre: perfil?.nombre || 'Colaborador',
+            operadorRol: perfil?.rol || 'Colaborador',
+            responsable: perfil?.nombre || 'Colaborador'
+          });
         });
       } catch (fsErr) {
         console.error('Error en transacción Firestore tras emisión:', fsErr);
@@ -1096,9 +1181,27 @@ export const AppProvider = ({ children }) => {
           }
         }
 
-        // 2. Eliminar movimiento de caja en efectivo si existía
-        if (movCajaSnap.exists()) {
-          tx.delete(movCajaRef);
+        // 2. Registrar evento compensatorio inmutable en movimientos_caja (sin borrar logs históricos)
+        if (movCajaSnap.exists() || venta.metodoPago === 'EFECTIVO') {
+          const anulMovId = `MC-ANUL-${venta.id}`;
+          const prevMovData = movCajaSnap.exists() ? movCajaSnap.data() : {};
+          tx.set(doc(db, 'movimientos_caja', anulMovId), {
+            id: anulMovId,
+            cajaSesionId: prevMovData?.cajaSesionId || prevMovData?.sesionId || sesionCaja?.id || null,
+            sesionId: prevMovData?.sesionId || sesionCaja?.id || null,
+            fecha: nowIso,
+            timestamp: serverTimestamp(),
+            sede: targetSedeId,
+            tipo: 'ANULACION_VENTA',
+            ventaId: String(venta.id),
+            comprobanteCodigo: venta.comprobante?.codigoCompleto || String(venta.id),
+            monto: Number(venta.total || 0),
+            motivo: `Anulación venta ${venta.comprobante?.codigoCompleto || venta.id}`,
+            descripcion: `${motivo}${notaCreditoData ? ` • NC ${notaCreditoData.codigoCompleto}` : ''}`,
+            operadorNombre: perfil?.nombre || 'Administrador',
+            operadorRol: perfil?.rol || 'Administrador',
+            responsable: perfil?.nombre || 'Administrador'
+          });
         }
 
         // 3. Marcar venta como ANULADA (conservando documento para trazabilidad SIRE)
@@ -1175,6 +1278,7 @@ export const AppProvider = ({ children }) => {
       movimientosCaja,
       kardex,
       clientesFidelidad,
+      historialFidelidad,
       insumosProduccion,
       recetasCosteo,
       costeoTargetProductId,

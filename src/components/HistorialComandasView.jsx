@@ -151,23 +151,30 @@ export const HistorialComandasView = () => {
         updatedAt: serverTimestamp()
       });
 
-      // Si el método de pago cambió de o hacia EFECTIVO, sincronizar movimiento de caja
+      // Si el método de pago cambió de o hacia EFECTIVO, registrar ajuste inmutable en bitácora de caja
       if (editingSale.metodoPago !== editMetodoPago) {
-        const movCajaRef = doc(collections.movimientosCaja, `MC-${editingSale.id}`);
-        if (editMetodoPago === 'EFECTIVO') {
-          await setDoc(movCajaRef, {
-            id: `MC-${editingSale.id}`,
+        const tsNow = new Date().toISOString();
+        const isNowCash = editMetodoPago === 'EFECTIVO';
+        const wasCash = editingSale.metodoPago === 'EFECTIVO';
+        if (isNowCash || wasCash) {
+          const ajusteId = `MC-AJUSTE-${editingSale.id}-${Date.now()}`;
+          await setDoc(doc(collections.movimientosCaja, ajusteId), {
+            id: ajusteId,
+            cajaSesionId: sesionCaja?.id || editingSale.sesionId || null,
             sesionId: sesionCaja?.id || editingSale.sesionId || null,
-            fecha: editingSale.fecha || new Date().toISOString(),
+            fecha: tsNow,
             timestamp: serverTimestamp(),
             sede: editingSale.sede || sede,
-            tipo: 'VENTA_EFECTIVO',
+            tipo: isNowCash ? 'VENTA_EFECTIVO' : 'EGRESO_GASTO',
+            metodoPago: editMetodoPago,
+            ventaId: editingSale.id,
             monto: Number(editingSale.total || 0),
-            descripcion: `Venta POS en Efectivo ${editingSale.id} (Método corregido)`,
-            responsable: editVendedor.trim() || editingSale.vendedor || perfil.nombre
-          }, { merge: true });
-        } else if (editingSale.metodoPago === 'EFECTIVO') {
-          await deleteDoc(movCajaRef).catch(() => {});
+            motivo: `Corrección método de pago ${editingSale.id}: ${editingSale.metodoPago} → ${editMetodoPago}`,
+            descripcion: `Ajuste contable de método de pago (${editingSale.metodoPago} → ${editMetodoPago})`,
+            operadorNombre: perfil?.nombre || 'Administrador',
+            operadorRol: perfil?.rol || 'Administrador',
+            responsable: perfil?.nombre || 'Administrador'
+          });
         }
       }
 

@@ -62,6 +62,7 @@ export const collections = {
   sesionesCaja: collection(db, 'sesiones_caja'),
   kardex: collection(db, 'kardex'),
   canjesFidelidad: collection(db, 'canjes_fidelidad'),
+  historialFidelidad: collection(db, 'historial_fidelidad'),
   insumosProduccion: collection(db, 'insumos_produccion'),
   recetasCosteo: collection(db, 'recetas_costeo'),
   reclamaciones: collection(db, 'reclamaciones'),

@@ -39,15 +39,77 @@ import {
   X,
   History,
   CheckCircle2,
-  Cake
+  Cake,
+  ShieldCheck,
+  Store,
+  AlertTriangle
 } from 'lucide-react';
 
-export const FidelidadView = () => {
-  const { sede, perfil, clientesFidelidad, showToast } = useApp();
+const AUDIT_ACTION_META = {
+  SELLO_POS: {
+    label: 'Sello POS',
+    icon: '🛒',
+    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200'
+  },
+  SELLO_MANUAL: {
+    label: 'Sello Manual',
+    icon: '✋',
+    badgeClass: 'bg-amber-100 text-amber-900 border-amber-300'
+  },
+  CANJE_PREMIO: {
+    label: 'Canje Premio',
+    icon: '🎁',
+    badgeClass: 'bg-purple-100 text-purple-800 border-purple-200'
+  },
+  CAMBIO_NIVEL: {
+    label: 'Cambio Nivel',
+    icon: '⭐',
+    badgeClass: 'bg-slate-900 text-amber-300 border-amber-500/60'
+  },
+  REGISTRO_CLIENTE: {
+    label: 'Registro',
+    icon: '🆕',
+    badgeClass: 'bg-blue-100 text-blue-800 border-blue-200'
+  },
+  EDICION_CLIENTE: {
+    label: 'Edición',
+    icon: '✏️',
+    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200'
+  }
+};
 
+const formatAuditDateTime = (isoString) => {
+  if (!isoString) return '';
+  try {
+    return new Date(isoString).toLocaleString('es-PE', {
+      timeZone: 'America/Lima',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  } catch {
+    return isoString;
+  }
+};
+
+export const FidelidadView = () => {
+  const { sede, perfil, clientesFidelidad, historialFidelidad = [], showToast } = useApp();
+
+  const [activeFidTab, setActiveFidTab] = useState('clientes'); // 'clientes' | 'auditoria'
   const [searchPhone, setSearchPhone] = useState('');
   const [selectedClient, setSelectedClient] = useState(null);
   const [canjesAuditados, setCanjesAuditados] = useState([]);
+
+  // Filtros de Auditoría Global (Dueño)
+  const [auditAccionFilter, setAuditAccionFilter] = useState('TODAS');
+  const [auditSedeFilter, setAuditSedeFilter] = useState('TODAS');
+  const [auditSearch, setAuditSearch] = useState('');
+
+  // Modal: Asignar +1 Sello Manual con motivo opcional
+  const [manualStampTarget, setManualStampTarget] = useState(null);
+  const [manualStampMotivo, setManualStampMotivo] = useState('');
   
   // Modal: Nuevo Cliente
   const [showNewClientModal, setShowNewClientModal] = useState(false);
@@ -69,6 +131,40 @@ export const FidelidadView = () => {
   const [isProcessingAction, setIsProcessingAction] = useState(false);
 
   const isDueno = perfil?.isDueno ?? false;
+  const operadorNombre = perfil?.nombre || 'Colaborador';
+  const operadorRol = perfil?.rol || 'Colaborador';
+
+  // Registros de auditoría para el cliente seleccionado
+  const selectedClientAuditLogs = useMemo(() => {
+    if (!selectedClient) return [];
+    const selId = String(selectedClient.id || '');
+    const selTel = String(selectedClient.telefono || '').replace(/\D/g, '').slice(-9);
+    return historialFidelidad.filter((log) => {
+      const logTel = String(log.clienteTelefono || '').replace(/\D/g, '').slice(-9);
+      return String(log.clienteId || '') === selId || (selTel && logTel === selTel);
+    });
+  }, [historialFidelidad, selectedClient]);
+
+  // Filtrado de Auditoría Global
+  const filteredGlobalAudit = useMemo(() => {
+    const needle = auditSearch.trim().toLowerCase();
+    return historialFidelidad.filter((log) => {
+      const matchAccion = auditAccionFilter === 'TODAS' || log.accion === auditAccionFilter;
+      const matchSede = auditSedeFilter === 'TODAS' || log.sede === auditSedeFilter;
+      const matchSearch =
+        !needle ||
+        String(log.clienteNombre || '').toLowerCase().includes(needle) ||
+        String(log.clienteTelefono || '').toLowerCase().includes(needle) ||
+        String(log.operadorNombre || '').toLowerCase().includes(needle) ||
+        String(log.detalle || '').toLowerCase().includes(needle);
+      return matchAccion && matchSede && matchSearch;
+    });
+  }, [historialFidelidad, auditAccionFilter, auditSedeFilter, auditSearch]);
+
+  const manualStampsCount = useMemo(
+    () => historialFidelidad.filter((l) => l.accion === 'SELLO_MANUAL').length,
+    [historialFidelidad]
+  );
 
   // Escuchar historial de canjes en tiempo real
   useEffect(() => {
@@ -206,10 +302,59 @@ export const FidelidadView = () => {
           sellosRestantes: outcome.remainingSellos,
           sede,
           sedeNombre: SEDES[sede]?.nombre || 'Sede',
-          canjeadoPor: perfil?.nombre || 'Colaborador',
+          canjeadoPor: operadorNombre,
           fecha: nowIso,
           timestamp: serverTimestamp()
         });
+
+        // Auditoría inmutable en historial_fidelidad (CANJE_PREMIO + CAMBIO_NIVEL si asciende)
+        const cliTel = selectedClient.telefono || freshData.telefono || selectedClient.id;
+        const cliNom = selectedClient.nombre || freshData.nombre || 'Cliente Frecuente';
+        const canjeLogId = `HF-CANJE-${Date.now()}`;
+        tx.set(doc(db, 'historial_fidelidad', canjeLogId), {
+          id: canjeLogId,
+          clienteId: String(selectedClient.id),
+          clienteNombre: cliNom,
+          clienteTelefono: cliTel,
+          accion: 'CANJE_PREMIO',
+          detalle: `Canje premio ${outcome.previousLabel} (${outcome.metaSellos} sellos)${
+            outcome.nextNivel !== outcome.previousNivel
+              ? ` → Ascenso a ${outcome.nextLabel}`
+              : ' • Renovación Gold'
+          }`,
+          sellosAntes: outcome.previousSellos,
+          sellosDespues: outcome.remainingSellos,
+          nivelAntes: outcome.previousNivel,
+          nivelDespues: outcome.nextNivel,
+          sede,
+          sedeNombre: SEDES[sede]?.nombre || 'Sede',
+          operadorNombre,
+          operadorRol,
+          fecha: nowIso,
+          timestamp: serverTimestamp()
+        });
+
+        if (outcome.nextNivel !== outcome.previousNivel) {
+          const nivelLogId = `HF-NIVEL-${Date.now() + 1}`;
+          tx.set(doc(db, 'historial_fidelidad', nivelLogId), {
+            id: nivelLogId,
+            clienteId: String(selectedClient.id),
+            clienteNombre: cliNom,
+            clienteTelefono: cliTel,
+            accion: 'CAMBIO_NIVEL',
+            detalle: `Ascenso automático ${outcome.previousLabel} → ${outcome.nextLabel} tras canjear ${outcome.metaSellos} sellos`,
+            sellosAntes: outcome.remainingSellos,
+            sellosDespues: outcome.remainingSellos,
+            nivelAntes: outcome.previousNivel,
+            nivelDespues: outcome.nextNivel,
+            sede,
+            sedeNombre: SEDES[sede]?.nombre || 'Sede',
+            operadorNombre,
+            operadorRol,
+            fecha: new Date(Date.now() + 1).toISOString(),
+            timestamp: serverTimestamp()
+          });
+        }
       });
 
       if (finalOutcome.nextNivel !== finalOutcome.previousNivel) {
@@ -262,6 +407,27 @@ export const FidelidadView = () => {
       const canjeRef = doc(db, 'canjes_fidelidad', String(canje.id));
       batch.delete(canjeRef);
 
+      // 3. Registrar reversión en bitácora inmutable historial_fidelidad
+      const revLogId = `HF-REV-${Date.now()}`;
+      batch.set(doc(db, 'historial_fidelidad', revLogId), {
+        id: revLogId,
+        clienteId: String(canje.clienteId || canje.telefono),
+        clienteNombre: canje.nombreCliente || 'Cliente',
+        clienteTelefono: canje.telefono || canje.clienteId || '',
+        accion: canje.nivelAnterior && canje.nivelAnterior !== canje.nivelNuevo ? 'CAMBIO_NIVEL' : 'EDICION_CLIENTE',
+        detalle: `Reversión de canje ${canje.id}: devueltos ${sellosDevolver} sellos${canje.nivelAnterior ? ` • Nivel restaurado a ${canje.nivelAnterior}` : ''}`,
+        sellosAntes: Number(canje.sellosRestantes || 0),
+        sellosDespues: Number(canje.sellosRestantes || 0) + sellosDevolver,
+        nivelAntes: canje.nivelNuevo || '',
+        nivelDespues: canje.nivelAnterior || '',
+        sede,
+        sedeNombre: SEDES[sede]?.nombre || 'Sede',
+        operadorNombre,
+        operadorRol,
+        fecha: new Date().toISOString(),
+        timestamp: serverTimestamp()
+      });
+
       await batch.commit();
       showToast(`Canje revertido y ${sellosDevolver} sellos devueltos al cliente`, 'success');
     } catch (err) {
@@ -270,9 +436,20 @@ export const FidelidadView = () => {
     }
   };
 
-  // Agregar Sello Manual (+1 Visita) preservando stamps/sellos y evaluando meta del nivel
-  const handleAgregarSelloManual = async (cliente) => {
+  // Abrir modal rápido para asignar +1 Sello Manual (con motivo opcional auditable)
+  const handleOpenManualStamp = (cliente) => {
     if (!cliente || isProcessingAction) return;
+    setManualStampTarget(cliente);
+    setManualStampMotivo('');
+  };
+
+  // Agregar Sello Manual (+1 Visita) con bitácora inmutable SELLO_MANUAL
+  const handleConfirmAgregarSelloManual = async (e) => {
+    e?.preventDefault?.();
+    const cliente = manualStampTarget;
+    if (!cliente || isProcessingAction) return;
+    const motivoTrimmed = manualStampMotivo.trim();
+
     setIsProcessingAction(true);
     try {
       const clientRef = doc(db, 'clientes_fidelidad', String(cliente.id));
@@ -286,13 +463,19 @@ export const FidelidadView = () => {
         const currentSellos = getClientStamps(freshData);
         const nextSellos = currentSellos + 1;
         const existingHistorial = Array.isArray(freshData.historial) ? freshData.historial : [];
+        const cliNom = freshData.nombre || cliente.nombre || 'Cliente Frecuente';
+        const cliTel = freshData.telefono || cliente.telefono || String(cliente.id);
+
+        const descTexto = motivoTrimmed
+          ? `+1 sello manual (${motivoTrimmed})`
+          : '+1 sello asignado manualmente en mostrador';
 
         const entry = {
           fecha: nowIso.split('T')[0],
           hora: new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' }),
-          descripcion: '+1 sello asignado manualmente',
+          descripcion: descTexto,
           puntos: 1,
-          empleado: perfil?.nombre || 'Colaborador',
+          empleado: operadorNombre,
           nivel: config.nivel,
           tipo: 'manual'
         };
@@ -306,15 +489,38 @@ export const FidelidadView = () => {
           updatedAt: serverTimestamp()
         });
 
+        const logId = `HF-MAN-${Date.now()}`;
+        tx.set(doc(db, 'historial_fidelidad', logId), {
+          id: logId,
+          clienteId: String(cliente.id),
+          clienteNombre: cliNom,
+          clienteTelefono: cliTel,
+          accion: 'SELLO_MANUAL',
+          motivo: motivoTrimmed || 'Sin motivo especificado',
+          detalle: `+1 sello manual (${nextSellos}/${config.metaSellos})${motivoTrimmed ? ` • Motivo: ${motivoTrimmed}` : ''}`,
+          sellosAntes: currentSellos,
+          sellosDespues: nextSellos,
+          nivelAntes: config.nivel,
+          nivelDespues: config.nivel,
+          sede,
+          sedeNombre: SEDES[sede]?.nombre || 'Sede',
+          operadorNombre,
+          operadorRol,
+          fecha: nowIso,
+          timestamp: serverTimestamp()
+        });
+
         resultInfo = {
-          nombre: freshData.nombre || cliente.nombre || cliente.telefono,
+          nombre: cliNom,
           nextSellos,
           metaSellos: config.metaSellos,
           label: config.label,
-          unlocked: currentSellos < config.metaSellos && nextSellos >= config.metaSellos,
-          ready: nextSellos >= config.metaSellos
+          unlocked: currentSellos < config.metaSellos && nextSellos >= config.metaSellos
         };
       });
+
+      setManualStampTarget(null);
+      setManualStampMotivo('');
 
       if (resultInfo?.unlocked) {
         showToast(
@@ -323,7 +529,7 @@ export const FidelidadView = () => {
         );
       } else {
         showToast(
-          `+1 Sello asignado a ${resultInfo?.nombre} (${resultInfo?.nextSellos}/${resultInfo?.metaSellos} • ${resultInfo?.label})`,
+          `+1 Sello manual asignado a ${resultInfo?.nombre} (${resultInfo?.nextSellos}/${resultInfo?.metaSellos} • ${resultInfo?.label})`,
           'success'
         );
       }
@@ -362,27 +568,76 @@ export const FidelidadView = () => {
     setEditClientLevel(normalizeLoyaltyLevel(cliente));
   };
 
-  // Guardar Cambios del Cliente
+  // Guardar Cambios del Cliente + Registro en historial_fidelidad (EDICION_CLIENTE / CAMBIO_NIVEL)
   const handleSaveEditClient = async (e) => {
     e.preventDefault();
     if (!editingClient || !isDueno) return;
 
     try {
+      const nowIso = new Date().toISOString();
       const cliRef = doc(db, 'clientes_fidelidad', String(editingClient.id));
+      const prevNivel = normalizeLoyaltyLevel(editingClient);
+      const prevSellos = getClientStamps(editingClient);
       const normalizedNivel = normalizeLoyaltyLevel(editClientLevel);
       const parsedSellos = Math.max(0, parseInt(editClientSellos, 10) || 0);
+      const nextNombre = editClientName.trim() || 'Cliente Frecuente';
+      const nextTel = editClientPhone.trim();
 
-      await updateDoc(cliRef, {
-        nombre: editClientName.trim() || 'Cliente Frecuente',
-        telefono: editClientPhone.trim(),
+      const batch = writeBatch(db);
+      batch.update(cliRef, {
+        nombre: nextNombre,
+        telefono: nextTel,
         sellos: parsedSellos,
         cumpleanos: editClientBirthday.trim(),
         nivel: normalizedNivel,
-        editadoPor: perfil.nombre,
+        editadoPor: operadorNombre,
         updatedAt: serverTimestamp()
       });
 
-      showToast('Datos y nivel del cliente actualizados', 'success');
+      const editLogId = `HF-EDIT-${Date.now()}`;
+      batch.set(doc(db, 'historial_fidelidad', editLogId), {
+        id: editLogId,
+        clienteId: String(editingClient.id),
+        clienteNombre: nextNombre,
+        clienteTelefono: nextTel || editingClient.telefono || String(editingClient.id),
+        accion: 'EDICION_CLIENTE',
+        detalle: `Edición de ficha por Dueño (Sellos: ${prevSellos} → ${parsedSellos}, Nivel: ${prevNivel} → ${normalizedNivel})`,
+        sellosAntes: prevSellos,
+        sellosDespues: parsedSellos,
+        nivelAntes: prevNivel,
+        nivelDespues: normalizedNivel,
+        sede,
+        sedeNombre: SEDES[sede]?.nombre || 'Sede',
+        operadorNombre,
+        operadorRol,
+        fecha: nowIso,
+        timestamp: serverTimestamp()
+      });
+
+      if (prevNivel !== normalizedNivel) {
+        const lvlLogId = `HF-NIV-${Date.now() + 1}`;
+        batch.set(doc(db, 'historial_fidelidad', lvlLogId), {
+          id: lvlLogId,
+          clienteId: String(editingClient.id),
+          clienteNombre: nextNombre,
+          clienteTelefono: nextTel || editingClient.telefono || String(editingClient.id),
+          accion: 'CAMBIO_NIVEL',
+          detalle: `Ajuste manual de nivel: ${prevNivel} → ${normalizedNivel}`,
+          sellosAntes: prevSellos,
+          sellosDespues: parsedSellos,
+          nivelAntes: prevNivel,
+          nivelDespues: normalizedNivel,
+          sede,
+          sedeNombre: SEDES[sede]?.nombre || 'Sede',
+          operadorNombre,
+          operadorRol,
+          fecha: new Date(Date.now() + 1).toISOString(),
+          timestamp: serverTimestamp()
+        });
+      }
+
+      await batch.commit();
+      showToast('Datos y auditoría del cliente actualizados', 'success');
       setEditingClient(null);
     } catch (err) {
       console.error('Error al editar cliente:', err);
@@ -390,7 +645,7 @@ export const FidelidadView = () => {
     }
   };
 
-  // Crear cliente manualmente
+  // Crear cliente manualmente + registro REGISTRO_CLIENTE en historial_fidelidad
   const handleCreateClient = async (e) => {
     e.preventDefault();
     const phone = newClientPhone.trim().replace(/\D/g, '');
@@ -400,6 +655,7 @@ export const FidelidadView = () => {
     }
 
     try {
+      const nowIso = new Date().toISOString();
       const cliRef = doc(db, 'clientes_fidelidad', phone);
       const normalizedNivel = normalizeLoyaltyLevel(newClientLevel);
       const newCli = {
@@ -412,22 +668,45 @@ export const FidelidadView = () => {
         totalVisitas: 1,
         premiosCanjeados: 0,
         totalGastado: 0,
-        fechaRegistro: new Date().toISOString(),
+        fechaRegistro: nowIso,
         sedeRegistro: SEDES[sede]?.nombre || 'Sede',
         historial: [
           {
-            fecha: new Date().toISOString().split('T')[0],
+            fecha: nowIso.split('T')[0],
             hora: new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' }),
             descripcion: 'Registro inicial (+1 sello de bienvenida)',
             puntos: 1,
-            empleado: perfil?.nombre || 'Colaborador',
+            empleado: operadorNombre,
             nivel: normalizedNivel,
             tipo: 'registro'
           }
         ],
         premiosRecibidos: []
       };
-      await setDoc(cliRef, newCli);
+
+      const batch = writeBatch(db);
+      batch.set(cliRef, newCli);
+      const regLogId = `HF-REG-${Date.now()}`;
+      batch.set(doc(db, 'historial_fidelidad', regLogId), {
+        id: regLogId,
+        clienteId: phone,
+        clienteNombre: newCli.nombre,
+        clienteTelefono: phone,
+        accion: 'REGISTRO_CLIENTE',
+        detalle: `Registro manual de cliente en ${SEDES[sede]?.nombre || sede} (+1 sello de bienvenida)`,
+        sellosAntes: 0,
+        sellosDespues: 1,
+        nivelAntes: normalizedNivel,
+        nivelDespues: normalizedNivel,
+        sede,
+        sedeNombre: SEDES[sede]?.nombre || 'Sede',
+        operadorNombre,
+        operadorRol,
+        fecha: nowIso,
+        timestamp: serverTimestamp()
+      });
+      await batch.commit();
+
       setSelectedClient(newCli);
       setShowNewClientModal(false);
       setNewClientPhone('');
@@ -471,16 +750,68 @@ export const FidelidadView = () => {
             </div>
           </div>
 
-          <button
-            onClick={() => setShowNewClientModal(true)}
-            className="px-4 py-2.5 rounded-xl bg-gold-500 hover:bg-gold-600 text-slate-950 font-extrabold text-xs shadow-md transition-all active:scale-95 flex items-center gap-1.5 self-start md:self-auto"
-          >
-            <Plus className="w-4 h-4" />
-            <span>+ Nuevo Cliente</span>
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            {isDueno && (
+              <button
+                type="button"
+                onClick={() => setActiveFidTab(activeFidTab === 'auditoria' ? 'clientes' : 'auditoria')}
+                className={`px-4 py-2.5 rounded-xl font-extrabold text-xs shadow-md transition-all active:scale-95 flex items-center gap-1.5 ${
+                  activeFidTab === 'auditoria'
+                    ? 'bg-slate-900 text-amber-300 border border-amber-400/50'
+                    : 'bg-white/15 hover:bg-white/25 text-white border border-white/25'
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>{activeFidTab === 'auditoria' ? 'Volver a Tarjetas' : 'Auditoría Global'}</span>
+                {manualStampsCount > 0 && activeFidTab !== 'auditoria' && (
+                  <span className="ml-1 px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
+                    {manualStampsCount} manual
+                  </span>
+                )}
+              </button>
+            )}
+            <button
+              onClick={() => setShowNewClientModal(true)}
+              className="px-4 py-2.5 rounded-xl bg-gold-500 hover:bg-gold-600 text-slate-950 font-extrabold text-xs shadow-md transition-all active:scale-95 flex items-center gap-1.5"
+            >
+              <Plus className="w-4 h-4" />
+              <span>+ Nuevo Cliente</span>
+            </button>
+          </div>
         </div>
       </div>
 
+      {/* Pestañas superiores rápidas para Dueño */}
+      {isDueno && (
+        <div className="flex items-center gap-2 mb-5 overflow-x-auto no-scrollbar pb-1">
+          <button
+            type="button"
+            onClick={() => setActiveFidTab('clientes')}
+            className={`px-4 py-2 rounded-2xl text-xs font-extrabold whitespace-nowrap transition-all flex items-center gap-2 ${
+              activeFidTab === 'clientes'
+                ? 'bg-slate-900 text-white shadow-md'
+                : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <Gift className="w-4 h-4" />
+            <span>Tarjetas & Clientes ({clientesFidelidad.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveFidTab('auditoria')}
+            className={`px-4 py-2 rounded-2xl text-xs font-extrabold whitespace-nowrap transition-all flex items-center gap-2 ${
+              activeFidTab === 'auditoria'
+                ? 'bg-slate-900 text-amber-300 shadow-md'
+                : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>Auditoría Global ({historialFidelidad.length})</span>
+          </button>
+        </div>
+      )}
+
+      {activeFidTab === 'clientes' && (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Columna Izquierda: Buscador y Lista de Clientes */}
         <div className="space-y-4">
@@ -624,7 +955,7 @@ export const FidelidadView = () => {
 
                   {/* +1 Sello */}
                   <button
-                    onClick={() => handleAgregarSelloManual(selectedClient)}
+                    onClick={() => handleOpenManualStamp(selectedClient)}
                     disabled={isProcessingAction}
                     className="px-4 py-2.5 rounded-xl bg-pink-50 hover:bg-pink-100 disabled:opacity-50 text-brand-700 font-extrabold text-xs border border-pink-200 transition-all flex items-center gap-1.5 shadow-sm active:scale-95 min-h-[42px]"
                   >
@@ -831,6 +1162,167 @@ export const FidelidadView = () => {
           </div>
         </div>
       </div>
+      )}
+
+      {/* PESTAÑA AUDITORÍA GLOBAL DE FIDELIDAD (Solo Dueño 👑) */}
+      {activeFidTab === 'auditoria' && isDueno && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-3xl p-4 sm:p-5 border border-pink-100 shadow-sm space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-emerald-600" />
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">
+                    Auditoría Global de Tarjetas de Fidelidad (Tiempo Real)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Bitácora inmutable de sellos POS, sellos manuales sin venta, canjes y ascensos.
+                  </p>
+                </div>
+              </div>
+              <span className="text-[11px] font-extrabold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-full self-start sm:self-auto">
+                ⚠️ {manualStampsCount} sellos manuales registrados
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={auditSearch}
+                  onChange={(e) => setAuditSearch(e.target.value)}
+                  placeholder="Buscar por cliente, celular, detalle o empleado..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold focus:outline-none focus:border-brand-500"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                <Store className="w-4 h-4 text-slate-400 shrink-0" />
+                {[
+                  { id: 'TODAS', label: 'Todas las Sedes' },
+                  { id: 'BA', label: 'Buenos Aires' },
+                  { id: 'VE', label: 'Villa España' }
+                ].map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setAuditSedeFilter(s.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
+                      auditSedeFilter === s.id
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1">
+              {[
+                { id: 'TODAS', label: 'Todos los Eventos' },
+                { id: 'SELLO_MANUAL', label: '✋ Sellos Manuales' },
+                { id: 'SELLO_POS', label: '🛒 Sellos POS' },
+                { id: 'CANJE_PREMIO', label: '🎁 Canjes' },
+                { id: 'CAMBIO_NIVEL', label: '⭐ Cambios de Nivel' },
+                { id: 'REGISTRO_CLIENTE', label: '🆕 Altas' },
+                { id: 'EDICION_CLIENTE', label: '✏️ Ediciones' }
+              ].map((ac) => (
+                <button
+                  key={ac.id}
+                  type="button"
+                  onClick={() => setAuditAccionFilter(ac.id)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all ${
+                    auditAccionFilter === ac.id
+                      ? ac.id === 'SELLO_MANUAL'
+                        ? 'bg-amber-600 text-white shadow-sm'
+                        : 'bg-brand-700 text-white shadow-sm'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {ac.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white rounded-3xl border border-pink-100 shadow-sm overflow-hidden">
+            {filteredGlobalAudit.length === 0 ? (
+              <div className="p-10 text-center text-slate-400 text-xs">
+                <History className="w-10 h-10 mx-auto text-slate-300 mb-2" />
+                <p className="font-bold text-sm text-slate-500">Sin eventos auditables registrados aún</p>
+                <p className="mt-1">Los próximos sellos, canjes y ediciones aparecerán aquí en tiempo real.</p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {filteredGlobalAudit.map((log) => {
+                  const meta = AUDIT_ACTION_META[log.accion] || AUDIT_ACTION_META.EDICION_CLIENTE;
+                  const isManualAlert = log.accion === 'SELLO_MANUAL';
+                  return (
+                    <div
+                      key={log.id}
+                      className={`p-3.5 sm:p-4 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
+                        isManualAlert ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'hover:bg-slate-50/70'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className={`w-9 h-9 rounded-2xl border flex items-center justify-center text-base shrink-0 ${meta.badgeClass}`}>
+                          {meta.icon}
+                        </div>
+
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border uppercase ${meta.badgeClass}`}>
+                              {meta.label}
+                            </span>
+                            <span className="font-extrabold text-slate-900 text-xs sm:text-sm">
+                              {log.clienteNombre || 'Cliente'}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-500">
+                              ({log.clienteTelefono || log.clienteId})
+                            </span>
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                              {log.sede === 'VE' ? 'Villa España' : 'Buenos Aires'}
+                            </span>
+                          </div>
+
+                          <p className="text-xs text-slate-700 font-medium mt-1">
+                            {log.detalle}
+                          </p>
+
+                          <div className="flex items-center gap-2.5 text-[11px] text-slate-500 mt-1 flex-wrap">
+                            <span className="font-bold text-slate-700">
+                              👤 Realizado por: {log.operadorNombre || 'Colaborador'}
+                            </span>
+                            {log.operadorRol && (
+                              <span className="text-[10px] text-slate-400">({log.operadorRol})</span>
+                            )}
+                            <span>•</span>
+                            <span className="font-mono">📅 {formatAuditDateTime(log.fecha)}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between sm:flex-col sm:items-end gap-1.5 shrink-0">
+                        <span className="text-xs font-extrabold font-mono px-2.5 py-1 rounded-xl bg-purple-50 text-purple-800 border border-purple-200">
+                          Sellos: {log.sellosAntes ?? 0} → {log.sellosDespues ?? 0}
+                        </span>
+                        {log.nivelAntes && log.nivelDespues && log.nivelAntes !== log.nivelDespues && (
+                          <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-slate-900 text-amber-300">
+                            {log.nivelAntes} → {log.nivelDespues}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* MODAL: VER HISTORIAL DE CONSUMO Y PREMIOS DEL CLIENTE */}
       {showHistoryModal && selectedClient && (
@@ -883,9 +1375,62 @@ export const FidelidadView = () => {
               </div>
             </div>
 
-            {/* Contenido con Scroll: Historial de Visitas y Premios */}
+            {/* Contenido con Scroll: Línea de Tiempo Auditada + Legado */}
             <div className="flex-1 overflow-y-auto py-4 space-y-4">
-              {/* Sección 1: Visitas / Puntos */}
+              {/* Sección 1: Línea de tiempo inmutable (historial_fidelidad) */}
+              <div>
+                <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Bitácora Cronológica Auditada ({selectedClientAuditLogs.length})</span>
+                </h4>
+
+                {selectedClientAuditLogs.length > 0 ? (
+                  <div className="space-y-2">
+                    {selectedClientAuditLogs.map((log) => {
+                      const meta = AUDIT_ACTION_META[log.accion] || AUDIT_ACTION_META.EDICION_CLIENTE;
+                      return (
+                        <div
+                          key={log.id}
+                          className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border uppercase ${meta.badgeClass}`}>
+                                {meta.icon} {meta.label}
+                              </span>
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white text-slate-600 border border-slate-200">
+                                {log.sede === 'VE' ? 'Villa España' : 'Buenos Aires'}
+                              </span>
+                            </div>
+                            <span className="font-mono font-extrabold text-purple-800 bg-purple-100 px-2 py-0.5 rounded-lg text-[11px]">
+                              {log.sellosAntes ?? 0} → {log.sellosDespues ?? 0} sellos
+                            </span>
+                          </div>
+
+                          <p className="font-bold text-slate-900 leading-snug">
+                            {log.detalle}
+                          </p>
+
+                          <div className="flex items-center justify-between text-[11px] text-slate-500 flex-wrap gap-1 pt-0.5">
+                            <span className="font-semibold text-slate-700">
+                              👤 Realizado por: {log.operadorNombre || 'Colaborador'}
+                            </span>
+                            <span className="font-mono text-[10px]">
+                              {formatAuditDateTime(log.fecha)}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="p-3.5 bg-slate-50 rounded-xl text-center text-xs text-slate-400">
+                    Sin movimientos auditados nuevos aún para este cliente (revisa el historial previo abajo).
+                  </div>
+                )}
+              </div>
+
+              {/* Sección 2: Historial Previo / Migrado del documento */}
               <div>
                 <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
                   <Calendar className="w-3.5 h-3.5 text-brand-600" />
@@ -894,19 +1439,19 @@ export const FidelidadView = () => {
 
                 {Array.isArray(selectedClient.historial) && selectedClient.historial.length > 0 ? (
                   <div className="space-y-2">
-                    {selectedClient.historial.map((item, idx) => (
+                    {[...selectedClient.historial].reverse().map((item, idx) => (
                       <div key={idx} className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between text-xs">
                         <div>
                           <span className="font-bold text-slate-900 block">
                             {item.descripcion || '+1 punto por postre'}
                           </span>
                           <span className="text-[11px] text-slate-400">
-                            Atendido por: {item.empleado || 'Colaborador'} {item.nivel ? `• Nivel ${item.nivel}` : ''}
+                            Realizado por: {item.empleado || 'Colaborador'} {item.nivel ? `• Nivel ${item.nivel}` : ''}
                           </span>
                         </div>
                         <div className="text-right">
-                          <span className="font-extrabold text-emerald-700 block">
-                            +{item.puntos || 1} pt.
+                          <span className={`font-extrabold block ${Number(item.puntos) < 0 ? 'text-purple-700' : 'text-emerald-700'}`}>
+                            {Number(item.puntos) > 0 ? `+${item.puntos}` : item.puntos ?? '+1'} pt.
                           </span>
                           <span className="text-[10px] text-slate-400">
                             {item.fecha} {item.hora ? `• ${item.hora}` : ''}
@@ -922,7 +1467,7 @@ export const FidelidadView = () => {
                 )}
               </div>
 
-              {/* Sección 2: Premios Recibidos */}
+              {/* Sección 3: Premios Recibidos */}
               {Array.isArray(selectedClient.premiosRecibidos) && selectedClient.premiosRecibidos.length > 0 && (
                 <div>
                   <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
@@ -930,7 +1475,7 @@ export const FidelidadView = () => {
                     <span>Premios Reclamados ({selectedClient.premiosRecibidos.length})</span>
                   </h4>
                   <div className="space-y-2">
-                    {selectedClient.premiosRecibidos.map((pr, idx) => (
+                    {[...selectedClient.premiosRecibidos].reverse().map((pr, idx) => (
                       <div key={idx} className="p-3 rounded-xl bg-amber-50/60 border border-amber-100 flex items-center justify-between text-xs">
                         <div>
                           <span className="font-bold text-amber-950 block">
@@ -958,6 +1503,82 @@ export const FidelidadView = () => {
                 Cerrar Historial
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: ASIGNAR +1 SELLO MANUAL AUDITADO */}
+      {manualStampTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 animate-fadeIn">
+          <div className="bg-white w-full rounded-t-2xl sm:rounded-3xl p-5 shadow-2xl border border-pink-100 sm:max-w-sm">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-serif font-bold text-lg text-slate-900">
+                ✋ Asignar +1 Sello Manual
+              </h3>
+              <button
+                type="button"
+                onClick={() => setManualStampTarget(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 mb-3">
+              Cliente: <strong>{manualStampTarget.nombre || manualStampTarget.telefono}</strong>. Esta asignación quedará auditada a nombre de <strong>{operadorNombre}</strong>.
+            </p>
+
+            <form onSubmit={handleConfirmAgregarSelloManual} className="space-y-3 text-xs">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1.5">
+                  Motivo (opcional, recomendado para auditoría)
+                </label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {[
+                    'Venta sin celular registrado',
+                    'Cortesía / compensación',
+                    'Regularización cliente'
+                  ].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setManualStampMotivo(preset)}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all ${
+                        manualStampMotivo === preset
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  value={manualStampMotivo}
+                  onChange={(e) => setManualStampMotivo(e.target.value)}
+                  placeholder="Ej. Compró ayer y olvidó dictar su número"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-base sm:text-xs focus:outline-none focus:border-brand-500"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={isProcessingAction}
+                  onClick={() => setManualStampTarget(null)}
+                  className="flex-1 py-3 rounded-xl border border-slate-200 text-slate-600 font-bold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isProcessingAction}
+                  className="flex-1 py-3 rounded-xl bg-brand-700 hover:bg-brand-800 disabled:opacity-50 text-white font-extrabold shadow-md"
+                >
+                  {isProcessingAction ? 'Asignando...' : 'Confirmar +1 Sello'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

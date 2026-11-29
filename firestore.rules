@@ -150,10 +150,19 @@ service cloud.firestore {
     match /configuracion_web/{docId}           { allow read, write: if true; }
     match /reclamaciones/{docId}               { allow read, write: if true; }
     match /clientes_fidelidad/{clienteId}      { allow read, write: if true; }
-    match /movimientos_caja/{movId}            { allow read, write: if true; }
+    // Bitácora contable de caja INMUTABLE (solo lectura y creación)
+    match /movimientos_caja/{movId} {
+      allow read, create: if true;
+      allow update, delete: if false;
+    }
     match /sesiones_caja/{sesionId}            { allow read, write: if true; }
     match /kardex/{kardexId}                   { allow read, write: if true; }
     match /canjes_fidelidad/{canjeId}          { allow read, write: if true; }
+    // Bitácora de historial de fidelidad INMUTABLE (solo lectura y creación)
+    match /historial_fidelidad/{logId} {
+      allow read, create: if true;
+      allow update, delete: if false;
+    }
     match /insumos_produccion/{insumoId}       { allow read, write: if true; }
     match /recetas_costeo/{recetaId}           { allow read, write: if true; }
 
