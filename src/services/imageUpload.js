@@ -1,7 +1,7 @@
 // src/services/imageUpload.js
 
 const CLOUDINARY_CLOUD_NAME =
-  import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || '116999863935474';
+  import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || 'nwuflvum';
 const CLOUDINARY_UPLOAD_PRESET =
   import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || 'dolciangel_fotos';
 const CLOUDINARY_UPLOAD_URL = `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/image/upload`;
