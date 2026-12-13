@@ -193,3 +193,18 @@ export function suggestPriceWithIgv(costo = 0, targetNetMarginPct = 55) {
   const ingresoNetoObjetivo = m < 1 ? c / (1 - m) : c;
   return Number((ingresoNetoObjetivo * 1.18).toFixed(2));
 }
+
+/**
+ * Ordena productos para la Carta Web usando `ordenCarta` ascendente
+ * (`(a.ordenCarta ?? 9999) - (b.ordenCarta ?? 9999)`), y orden alfabético por `nombre`
+ * como desempate cuando no tienen `ordenCarta` asignado.
+ */
+export function sortProductsForCarta(productos = []) {
+  const list = Array.isArray(productos) ? productos : [];
+  return [...list].sort((a, b) => {
+    const ordA = typeof a?.ordenCarta === 'number' && Number.isFinite(a.ordenCarta) ? a.ordenCarta : 9999;
+    const ordB = typeof b?.ordenCarta === 'number' && Number.isFinite(b.ordenCarta) ? b.ordenCarta : 9999;
+    if (ordA !== ordB) return ordA - ordB;
+    return String(a?.nombre || '').localeCompare(String(b?.nombre || ''), 'es', { sensitivity: 'base' });
+  });
+}

@@ -1,11 +1,12 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useApp, SEDES } from '../context/AppContext';
-import { db, doc, updateDoc, serverTimestamp } from '../services/firebase';
+import { db, doc, updateDoc, writeBatch, serverTimestamp } from '../services/firebase';
 import { 
   extractCategories, 
   getProductPrice, 
   getProductStock, 
-  getCategoryIcon 
+  getCategoryIcon,
+  sortProductsForCarta
 } from '../services/productUtils';
 import { ProductImage } from './ProductImage';
 import { 
@@ -25,16 +26,23 @@ import {
   Layers,
   Store,
   LayoutGrid,
-  List
+  List,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpDown,
+  GripVertical,
+  RotateCcw,
+  Crown
 } from 'lucide-react';
 
 export const CartaWebView = () => {
-  const { productos, sede, showToast } = useApp();
+  const { productos, sede, perfil, showToast } = useApp();
+  const isDueno = perfil?.isDueno ?? false;
 
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('todos');
   const [viewFilter, setViewFilter] = useState('todos'); // 'todos', 'vitrina', 'catering'
-  const [displayMode, setDisplayMode] = useState('grid'); // 'grid' | 'table'
+  const [displayMode, setDisplayMode] = useState('grid'); // 'grid' | 'table' | 'order'
   
   // Edición de Precios
   const [editingPriceId, setEditingPriceId] = useState(null);
@@ -42,12 +50,187 @@ export const CartaWebView = () => {
   const [tempPriceVE, setTempPriceVE] = useState('');
   const [isUpdating, setIsUpdating] = useState({});
 
+  // Estado para modo "Ordenar Carta Web" (Solo Dueño)
+  const [orderDraftIds, setOrderDraftIds] = useState([]);
+  const [orderCategoryFilter, setOrderCategoryFilter] = useState('todos');
+  const [hasUnsavedOrder, setHasUnsavedOrder] = useState(false);
+  const [isSavingOrder, setIsSavingOrder] = useState(false);
+  const [draggedVisibleIdx, setDraggedVisibleIdx] = useState(null);
+  const [dragOverVisibleIdx, setDragOverVisibleIdx] = useState(null);
+  const [positionInputs, setPositionInputs] = useState({});
+
+  // Productos visibles en Carta Web ordenados por ordenCarta (y nombre como desempate)
+  const visibleCartaProducts = useMemo(() => {
+    const visibles = productos.filter(
+      (p) => (p.mostrar_en_carta !== false) && (p.visible_BA !== false)
+    );
+    return sortProductsForCarta(visibles);
+  }, [productos]);
+
+  // Sincronizar borrador cuando no hay cambios locales sin guardar
+  useEffect(() => {
+    if (!hasUnsavedOrder) {
+      setOrderDraftIds(visibleCartaProducts.map((p) => String(p.id)));
+    }
+  }, [visibleCartaProducts, hasUnsavedOrder]);
+
+  // Lista completa ordenada según el borrador activo
+  const orderedDraftProducts = useMemo(() => {
+    const prodById = new Map(visibleCartaProducts.map((p) => [String(p.id), p]));
+    const result = [];
+    const seen = new Set();
+
+    orderDraftIds.forEach((id) => {
+      const prod = prodById.get(String(id));
+      if (prod && !seen.has(String(id))) {
+        seen.add(String(id));
+        result.push(prod);
+      }
+    });
+
+    visibleCartaProducts.forEach((p) => {
+      const idStr = String(p.id);
+      if (!seen.has(idStr)) {
+        seen.add(idStr);
+        result.push(p);
+      }
+    });
+
+    return result;
+  }, [visibleCartaProducts, orderDraftIds]);
+
+  // Productos filtrados dentro del ordenador por categoría
+  const visibleOrderList = useMemo(() => {
+    if (orderCategoryFilter === 'todos') return orderedDraftProducts;
+    return orderedDraftProducts.filter(
+      (p) => (p.categoria || '').toLowerCase() === orderCategoryFilter.toLowerCase()
+    );
+  }, [orderedDraftProducts, orderCategoryFilter]);
+
+  const applyVisibleReorder = (reorderVisibleIds) => {
+    setOrderDraftIds((prevIds) => {
+      const prodById = new Map(visibleCartaProducts.map((p) => [String(p.id), p]));
+      const validIds = prevIds.map(String).filter((id) => prodById.has(id));
+      visibleCartaProducts.forEach((p) => {
+        const idStr = String(p.id);
+        if (!validIds.includes(idStr)) validIds.push(idStr);
+      });
+
+      const matchingSlots = [];
+      const matchingIds = [];
+      validIds.forEach((id, idx) => {
+        const p = prodById.get(id);
+        const matchCat =
+          orderCategoryFilter === 'todos' ||
+          (p?.categoria || '').toLowerCase() === orderCategoryFilter.toLowerCase();
+        if (matchCat) {
+          matchingSlots.push(idx);
+          matchingIds.push(id);
+        }
+      });
+
+      const reordered = reorderVisibleIds(matchingIds);
+      if (!reordered) return validIds;
+
+      const nextIds = [...validIds];
+      matchingSlots.forEach((slotIdx, i) => {
+        nextIds[slotIdx] = reordered[i];
+      });
+      return nextIds;
+    });
+    setHasUnsavedOrder(true);
+    setPositionInputs({});
+  };
+
+  const handleMoveOrderItem = (visibleIdx, delta) => {
+    const targetIdx = visibleIdx + delta;
+    if (targetIdx < 0 || targetIdx >= visibleOrderList.length) return;
+    applyVisibleReorder((ids) => {
+      const next = [...ids];
+      const [moved] = next.splice(visibleIdx, 1);
+      next.splice(targetIdx, 0, moved);
+      return next;
+    });
+  };
+
+  const handleJumpToPosition = (visibleIdx, rawValue) => {
+    const parsed = parseInt(String(rawValue).trim(), 10);
+    setPositionInputs((prev) => {
+      const copy = { ...prev };
+      delete copy[visibleOrderList[visibleIdx]?.id];
+      return copy;
+    });
+    if (isNaN(parsed)) return;
+    const clampedTarget = Math.max(0, Math.min(visibleOrderList.length - 1, parsed - 1));
+    if (clampedTarget === visibleIdx) return;
+    applyVisibleReorder((ids) => {
+      const next = [...ids];
+      const [moved] = next.splice(visibleIdx, 1);
+      next.splice(clampedTarget, 0, moved);
+      return next;
+    });
+  };
+
+  const handleDropOrderItem = (toVisibleIdx) => {
+    if (draggedVisibleIdx === null || draggedVisibleIdx === toVisibleIdx) {
+      setDraggedVisibleIdx(null);
+      setDragOverVisibleIdx(null);
+      return;
+    }
+    const fromIdx = draggedVisibleIdx;
+    applyVisibleReorder((ids) => {
+      const next = [...ids];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toVisibleIdx, 0, moved);
+      return next;
+    });
+    setDraggedVisibleIdx(null);
+    setDragOverVisibleIdx(null);
+  };
+
+  const handleDiscardOrder = () => {
+    setOrderDraftIds(visibleCartaProducts.map((p) => String(p.id)));
+    setHasUnsavedOrder(false);
+    setPositionInputs({});
+  };
+
+  const handleSaveCartaOrder = async () => {
+    if (!isDueno || isSavingOrder || orderedDraftProducts.length === 0) return;
+    setIsSavingOrder(true);
+    try {
+      const CHUNK_SIZE = 450;
+      for (let start = 0; start < orderedDraftProducts.length; start += CHUNK_SIZE) {
+        const chunk = orderedDraftProducts.slice(start, start + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((prod, offset) => {
+          const ordenFinal = start + offset;
+          const prodRef = doc(db, 'productos', String(prod.id));
+          batch.update(prodRef, {
+            ordenCarta: ordenFinal,
+            updatedAt: serverTimestamp()
+          });
+        });
+        await batch.commit();
+      }
+      setHasUnsavedOrder(false);
+      showToast(
+        `¡Orden de la Carta Web guardado! (${orderedDraftProducts.length} productos actualizados)`,
+        'success'
+      );
+    } catch (err) {
+      console.error('Error al guardar orden de Carta Web:', err);
+      showToast('Error al guardar orden: ' + (err?.message || 'Intenta nuevamente'), 'error');
+    } finally {
+      setIsSavingOrder(false);
+    }
+  };
+
   // Categorías dinámicas desde Firestore
   const dynamicCategories = useMemo(() => extractCategories(productos), [productos]);
 
-  // Filtrado de productos
+  // Filtrado de productos (respetando ordenCarta)
   const filteredProducts = useMemo(() => {
-    return productos.filter(p => {
+    const list = productos.filter(p => {
       const term = searchTerm.toLowerCase().trim();
       const matchSearch = p.nombre.toLowerCase().includes(term) ||
                           (p.descripcion && p.descripcion.toLowerCase().includes(term));
@@ -59,6 +242,7 @@ export const CartaWebView = () => {
 
       return matchSearch && matchCat && matchTipo;
     });
+    return sortProductsForCarta(list);
   }, [productos, searchTerm, selectedCategory, viewFilter]);
 
   // Métricas de la carta (Regla estricta: comensales solo ven productos con mostrar_en_carta === true y stock Buenos Aires > 0)
@@ -229,9 +413,10 @@ export const CartaWebView = () => {
               />
             </div>
 
-            {/* Selector de Modo: Cuadrícula vs Tabla */}
-            <div className="flex bg-slate-100 p-1 rounded-xl">
+            {/* Selector de Modo: Cuadrícula vs Tabla vs Ordenar Carta Web (Solo Dueño) */}
+            <div className="flex bg-slate-100 p-1 rounded-xl items-center gap-0.5">
               <button
+                type="button"
                 onClick={() => setDisplayMode('grid')}
                 className={`p-1.5 rounded-lg transition-all ${
                   displayMode === 'grid'
@@ -243,6 +428,7 @@ export const CartaWebView = () => {
                 <LayoutGrid className="w-4 h-4" />
               </button>
               <button
+                type="button"
                 onClick={() => setDisplayMode('table')}
                 className={`p-1.5 rounded-lg transition-all ${
                   displayMode === 'table'
@@ -253,6 +439,28 @@ export const CartaWebView = () => {
               >
                 <List className="w-4 h-4" />
               </button>
+              {isDueno && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (displayMode !== 'order') {
+                      setOrderDraftIds(visibleCartaProducts.map((p) => String(p.id)));
+                      setHasUnsavedOrder(false);
+                      setPositionInputs({});
+                    }
+                    setDisplayMode('order');
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-extrabold transition-all flex items-center gap-1 whitespace-nowrap ${
+                    displayMode === 'order'
+                      ? 'bg-slate-900 text-gold-300 shadow-xs'
+                      : 'text-slate-700 hover:bg-white'
+                  }`}
+                  title="Ordenar Carta Web manualmente (Solo Dueño)"
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Ordenar Carta</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -300,7 +508,261 @@ export const CartaWebView = () => {
       </div>
 
       {/* CONTENIDO SEGÚN MODO DE VISUALIZACIÓN */}
-      {displayMode === 'grid' ? (
+      {displayMode === 'order' && isDueno ? (
+        /* MODO ORDENAR CARTA WEB (SOLO DUEÑO: DRAG & DROP + ↑/↓ + POSICIÓN NUMÉRICA) */
+        <div className="bg-white rounded-3xl border border-pink-100 shadow-sm overflow-hidden">
+          <div className="p-4 sm:p-5 bg-gradient-to-r from-slate-900 via-brand-900 to-slate-900 text-white flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-gold-400 text-slate-950 inline-flex items-center gap-1">
+                  <Crown className="w-3 h-3" />
+                  Solo Dueño
+                </span>
+                <span className="text-[11px] font-bold text-pink-200">
+                  {orderedDraftProducts.length} productos visibles en Carta Web
+                </span>
+              </div>
+              <h3 className="text-lg font-serif font-bold mt-1">
+                Ordenar Carta Web
+              </h3>
+              <p className="text-xs text-slate-300 mt-0.5">
+                Arrastra las filas en PC o usa los botones ↑ / ↓ y el número de posición en celular. Pulsa <strong>Guardar Orden</strong> al finalizar.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              {hasUnsavedOrder && (
+                <button
+                  type="button"
+                  disabled={isSavingOrder}
+                  onClick={handleDiscardOrder}
+                  className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold flex items-center gap-1.5 transition-all"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Descartar</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={isSavingOrder || orderedDraftProducts.length === 0}
+                onClick={handleSaveCartaOrder}
+                className={`px-4 py-2.5 rounded-xl font-extrabold text-xs shadow-md transition-all flex items-center gap-1.5 active:scale-95 disabled:opacity-50 ${
+                  hasUnsavedOrder
+                    ? 'bg-gold-400 hover:bg-gold-500 text-slate-950 animate-pulse'
+                    : 'bg-emerald-500 hover:bg-emerald-600 text-white'
+                }`}
+              >
+                <Save className="w-4 h-4" />
+                <span>{isSavingOrder ? 'Guardando...' : 'Guardar Orden'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Filtro por Categoría dentro del Ordenador */}
+          <div className="p-3.5 bg-slate-50 border-b border-slate-200 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <button
+              type="button"
+              onClick={() => setOrderCategoryFilter('todos')}
+              className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all ${
+                orderCategoryFilter === 'todos'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              Todos ({orderedDraftProducts.length})
+            </button>
+            {dynamicCategories.map((cat) => {
+              const count = orderedDraftProducts.filter(
+                (p) => (p.categoria || '').toLowerCase() === cat.id.toLowerCase()
+              ).length;
+              if (count === 0) return null;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setOrderCategoryFilter(cat.id)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1 ${
+                    orderCategoryFilter === cat.id
+                      ? 'bg-brand-700 text-white shadow-xs'
+                      : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <span>{cat.icon}</span>
+                  <span>{cat.label} ({count})</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Lista Reordenable (Drag & Drop + Botones ↑/↓ + Posición Numérica) */}
+          <div className="divide-y divide-slate-100">
+            {visibleOrderList.length === 0 ? (
+              <div className="p-10 text-center text-slate-400 text-xs">
+                No hay productos visibles en Carta Web para esta categoría.
+              </div>
+            ) : (
+              visibleOrderList.map((prod, visibleIdx) => {
+                const precioBA = getProductPrice(prod, 'BA');
+                const isFirst = visibleIdx === 0;
+                const isLast = visibleIdx === visibleOrderList.length - 1;
+                const isDragging = draggedVisibleIdx === visibleIdx;
+                const isDragOver = dragOverVisibleIdx === visibleIdx && draggedVisibleIdx !== visibleIdx;
+                const posValue =
+                  positionInputs[prod.id] !== undefined
+                    ? positionInputs[prod.id]
+                    : String(visibleIdx + 1);
+
+                return (
+                  <div
+                    key={prod.id}
+                    draggable
+                    onDragStart={(e) => {
+                      setDraggedVisibleIdx(visibleIdx);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', String(visibleIdx));
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverVisibleIdx !== visibleIdx) {
+                        setDragOverVisibleIdx(visibleIdx);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverVisibleIdx === visibleIdx) setDragOverVisibleIdx(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      handleDropOrderItem(visibleIdx);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedVisibleIdx(null);
+                      setDragOverVisibleIdx(null);
+                    }}
+                    className={`p-3 sm:px-4 flex items-center justify-between gap-2.5 transition-all select-none ${
+                      isDragging
+                        ? 'opacity-40 bg-pink-50'
+                        : isDragOver
+                        ? 'bg-pink-50/80 border-t-2 border-brand-600'
+                        : 'hover:bg-slate-50/80'
+                    }`}
+                  >
+                    {/* Izquierda: Grip + Posición + Miniatura + Info */}
+                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                      <div
+                        className="hidden sm:flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-grab active:cursor-grabbing p-1"
+                        title="Arrastra para reordenar"
+                      >
+                        <GripVertical className="w-4 h-4" />
+                      </div>
+
+                      <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl overflow-hidden bg-slate-100 border border-slate-200 shrink-0">
+                        <ProductImage
+                          src={prod.foto_url || prod.imagen || prod.image || prod.url || prod.fotoUrl || prod.imagenUrl || prod.imagen_url || prod.foto || prod.img}
+                          alt={prod.nombre}
+                          categoria={prod.categoria}
+                          rounded="rounded-xl"
+                          objectFit="object-cover"
+                        />
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-slate-900 text-xs sm:text-sm truncate">
+                            {prod.nombre}
+                          </span>
+                          {prod.esPedidoGrande && (
+                            <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-800">
+                              Catering
+                            </span>
+                          )}
+                          {prod.visiblePOS === false && (
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                              Oculto en POS
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 text-[11px] text-slate-500 mt-0.5 flex-wrap">
+                          <span className="capitalize font-semibold">
+                            {getCategoryIcon(prod.categoria)} {prod.categoria || 'General'}
+                          </span>
+                          <span>•</span>
+                          <span className="font-mono font-bold text-brand-700">
+                            S/ {precioBA.toFixed(2)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Derecha: Input Posición + Botones ↑ / ↓ */}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1" title="Posición en la lista (Enter o salir para mover)">
+                        <span className="text-[10px] font-bold text-slate-400 hidden sm:inline">#</span>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={1}
+                          max={visibleOrderList.length}
+                          value={posValue}
+                          onChange={(e) =>
+                            setPositionInputs((prev) => ({ ...prev, [prod.id]: e.target.value }))
+                          }
+                          onBlur={(e) => handleJumpToPosition(visibleIdx, e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleJumpToPosition(visibleIdx, e.currentTarget.value);
+                            }
+                          }}
+                          className="w-12 h-9 text-center rounded-xl border border-slate-200 bg-slate-50 text-base sm:text-xs font-black text-slate-800 focus:outline-none focus:border-brand-500 focus:bg-white"
+                        />
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isFirst}
+                        onClick={() => handleMoveOrderItem(visibleIdx, -1)}
+                        title="Subir una posición"
+                        className="w-9 h-9 rounded-xl border border-slate-200 bg-white hover:bg-brand-50 hover:border-brand-300 text-slate-700 hover:text-brand-700 disabled:opacity-30 disabled:pointer-events-none flex items-center justify-center active:scale-95 transition-all"
+                      >
+                        <ArrowUp className="w-4 h-4" />
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isLast}
+                        onClick={() => handleMoveOrderItem(visibleIdx, 1)}
+                        title="Bajar una posición"
+                        className="w-9 h-9 rounded-xl border border-slate-200 bg-white hover:bg-brand-50 hover:border-brand-300 text-slate-700 hover:text-brand-700 disabled:opacity-30 disabled:pointer-events-none flex items-center justify-center active:scale-95 transition-all"
+                      >
+                        <ArrowDown className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Barra inferior sticky en móvil para guardar rápido */}
+          {hasUnsavedOrder && (
+            <div className="sticky bottom-0 p-3.5 bg-slate-900/95 backdrop-blur text-white flex items-center justify-between gap-3 border-t border-white/10">
+              <span className="text-xs font-bold text-amber-300">
+                Tienes cambios de orden sin guardar
+              </span>
+              <button
+                type="button"
+                disabled={isSavingOrder}
+                onClick={handleSaveCartaOrder}
+                className="px-4 py-2 rounded-xl bg-gold-400 hover:bg-gold-500 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-md active:scale-95"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{isSavingOrder ? 'Guardando...' : 'Guardar Orden'}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      ) : displayMode === 'grid' ? (
         /* VISTA DE TARJETAS CON IMÁGENES Y SKELETON LOADING */
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
           {filteredProducts.length === 0 ? (

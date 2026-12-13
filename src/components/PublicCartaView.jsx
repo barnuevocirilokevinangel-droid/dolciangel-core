@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { db, collections, onSnapshot, doc, setDoc, serverTimestamp } from '../services/firebase';
-import { getProductPrice, getProductStock, extractCategories, getCategoryIcon } from '../services/productUtils';
+import { getProductPrice, getProductStock, extractCategories, getCategoryIcon, sortProductsForCarta } from '../services/productUtils';
 import { LegalModals } from './LegalModals';
 import { 
   Sparkles, 
@@ -250,12 +250,13 @@ export const PublicCartaView = ({ onNavigate }) => {
     handleSelectFlavor(nextIdx);
   };
 
-  // Filtrado de productos disponibles
+  // Filtrado de productos disponibles ordenados por ordenCarta (y nombre como desempate)
   const availablePublicProducts = useMemo(() => {
-    return productos.filter(p => {
+    const visibles = productos.filter(p => {
       const isVisible = (p.mostrar_en_carta !== false) && (p.visible_BA !== false);
       return isVisible;
     });
+    return sortProductsForCarta(visibles);
   }, [productos]);
 
   // Categorías dinámicas
@@ -263,7 +264,7 @@ export const PublicCartaView = ({ onNavigate }) => {
     return extractCategories(availablePublicProducts);
   }, [availablePublicProducts]);
 
-  // Filtrado final de productos para la cuadrícula
+  // Filtrado final de productos para la cuadrícula (preserva ordenCarta en Todos y por categoría)
   const filteredProducts = useMemo(() => {
     const needle = searchTerm.toLowerCase().trim();
     return availablePublicProducts.filter(p => {
@@ -279,17 +280,6 @@ export const PublicCartaView = ({ onNavigate }) => {
       return matchTab && matchCat && matchSearch;
     });
   }, [availablePublicProducts, activeCatalogoTab, selectedCategory, searchTerm]);
-
-  // Selección editorial Dolciangel (primeros 5 productos destacados o con mayor stock)
-  const dolciSelectionProducts = useMemo(() => {
-    const pool = availablePublicProducts.filter(p => !p.esPedidoGrande);
-    const sorted = [...pool].sort((a, b) => {
-      const stockA = getProductStock(a, 'BA');
-      const stockB = getProductStock(b, 'BA');
-      return stockB - stockA;
-    });
-    return sorted.slice(0, 5);
-  }, [availablePublicProducts]);
 
   // Operaciones del Carrito
   const cartCount = useMemo(() => {
@@ -904,93 +894,6 @@ export const PublicCartaView = ({ onNavigate }) => {
                 })}
               </div>
             </div>
-
-            {/* Selección Editorial Dolciangel (Favoritos de la casa) */}
-            {dolciSelectionProducts.length > 0 && activeCatalogoTab === 'vitrina' && selectedCategory === 'todos' && !searchTerm && (
-              <section className="dolci-selection reveal-item" id="dolciSelection" aria-labelledby="dolciSelectionTitle">
-                <header className="dolci-selection__head">
-                  <div>
-                    <span className="dolci-selection__eyebrow">Favoritos de la casa</span>
-                    <h2 className="dolci-selection__title" id="dolciSelectionTitle">Selección <em>Dolciangel</em></h2>
-                  </div>
-                  <p className="dolci-selection__intro">Cinco creaciones elegidas para convertir cualquier pausa en un momento especial.</p>
-                </header>
-
-                <div className="dolci-selection__stage">
-                  {/* Tarjeta destacada principal */}
-                  {dolciSelectionProducts[0] && (
-                    <div className="dolci-selection__featured" id="dolciSelectionFeatured">
-                      <button 
-                        className="dolci-selection-card text-left" 
-                        type="button" 
-                        onClick={() => setSelectedProductModal(dolciSelectionProducts[0])}
-                      >
-                        <span className="dolci-selection-card__media bg-[#FDFBF7] overflow-hidden rounded-2xl" aria-hidden="true">
-                          {resolveProductImg(dolciSelectionProducts[0]) && !imgErrors[dolciSelectionProducts[0].id] ? (
-                            <img 
-                              className="dolci-selection-card__image is-loaded object-cover object-center w-full h-full" 
-                              src={resolveProductImg(dolciSelectionProducts[0])} 
-                              alt={dolciSelectionProducts[0].nombre} 
-                              onError={() => setImgErrors(prev => ({ ...prev, [dolciSelectionProducts[0].id]: true }))}
-                            />
-                          ) : (
-                            <span className="dolci-selection-card__emoji text-4xl">
-                              {getCategoryIcon(dolciSelectionProducts[0].categoria) || '🧁'}
-                            </span>
-                          )}
-                        </span>
-                        <span className="dolci-selection-card__content">
-                          <span className="dolci-selection-card__label"><i></i>Recomendado por la casa</span>
-                          <strong className="dolci-selection-card__name">{dolciSelectionProducts[0].nombre}</strong>
-                          <span className="dolci-selection-card__desc">
-                            {dolciSelectionProducts[0].descripcion || 'Un favorito artesanal preparado para disfrutar sin prisa.'}
-                          </span>
-                          <span className="dolci-selection-card__foot">
-                            <b>S/ {getProductPrice(dolciSelectionProducts[0], 'BA').toFixed(2)}</b>
-                            <span>Descubrir <i aria-hidden="true">↗</i></span>
-                          </span>
-                        </span>
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Lista de 4 minitargetas laterales */}
-                  <div className="dolci-selection__list" id="dolciSelectionList">
-                    {dolciSelectionProducts.slice(1).map((prod) => (
-                      <button
-                        key={prod.id}
-                        className="dolci-selection-mini text-left"
-                        type="button"
-                        onClick={() => setSelectedProductModal(prod)}
-                      >
-                        <span className="dolci-selection-mini__media bg-[#FDFBF7] overflow-hidden rounded-xl" aria-hidden="true">
-                          {resolveProductImg(prod) && !imgErrors[prod.id] ? (
-                            <img 
-                              className="dolci-selection-mini__image is-loaded object-cover object-center w-full h-full" 
-                              src={resolveProductImg(prod)} 
-                              alt={prod.nombre} 
-                              onError={() => setImgErrors(prev => ({ ...prev, [prod.id]: true }))}
-                            />
-                          ) : (
-                            <span className="dolci-selection-mini__emoji text-2xl">
-                              {getCategoryIcon(prod.categoria) || '🍰'}
-                            </span>
-                          )}
-                        </span>
-                        <span className="dolci-selection-mini__info">
-                          <strong className="dolci-selection-mini__name">{prod.nombre}</strong>
-                          <span className="dolci-selection-mini__price">S/ {getProductPrice(prod, 'BA').toFixed(2)}</span>
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="dolci-selection__bridge" aria-hidden="true">
-                  <span></span><i></i><span></span>
-                </div>
-              </section>
-            )}
 
             {/* Cabecera del Catálogo Completo */}
             <div className="catalog-head reveal-item">
