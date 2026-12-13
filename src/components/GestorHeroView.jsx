@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { db, doc, onSnapshot, setDoc, serverTimestamp } from '../services/firebase';
 import { uploadImageToCloudinary } from '../services/imageUpload';
+import { WHATSAPP_NUMBER, resolveWhatsAppNumber } from '../services/whatsapp';
 import { 
   Globe, 
   Save, 
@@ -27,7 +28,7 @@ const DEFAULT_HERO = {
   subtitulo: 'Elaboración diaria con ingredientes seleccionados.\nEncuéntranos en Villa España y Nuevo Chimbote.',
   imagenUrl: 'https://images.unsplash.com/photo-1533134242443-d4fd215305ad?auto=format&fit=crop&w=800&q=80',
   avisoSuperior: '✨ Atención hoy en Buenos Aires de 3:00 PM a 10:00 PM • Envíos y delivery vía WhatsApp',
-  telefonoWhatsapp: '51963810237'
+  telefonoWhatsapp: WHATSAPP_NUMBER
 };
 
 const IMAGE_PRESETS = [
@@ -77,7 +78,7 @@ export const GestorHeroView = () => {
         if (data.subtitulo !== undefined) setSubtitulo(data.subtitulo);
         if (data.imagenUrl !== undefined) setImagenUrl(data.imagenUrl);
         if (data.avisoSuperior !== undefined) setAvisoSuperior(data.avisoSuperior);
-        if (data.telefonoWhatsapp !== undefined) setTelefonoWhatsapp(data.telefonoWhatsapp);
+        if (data.telefonoWhatsapp !== undefined) setTelefonoWhatsapp(resolveWhatsAppNumber(data.telefonoWhatsapp));
 
         let fechaTexto = 'Reciente';
         if (data.ultimaActualizacion) {
@@ -119,7 +120,7 @@ export const GestorHeroView = () => {
         subtitulo: subtitulo.trim(),
         imagenUrl: imagenUrl.trim() || DEFAULT_HERO.imagenUrl,
         avisoSuperior: avisoSuperior.trim(),
-        telefonoWhatsapp: telefonoWhatsapp.trim() || '51963810237',
+        telefonoWhatsapp: resolveWhatsAppNumber(telefonoWhatsapp),
         ultimaActualizacion: serverTimestamp(),
         actualizadoPor: perfil?.nombre || 'Angel (Dueño)'
       };
@@ -306,7 +307,7 @@ export const GestorHeroView = () => {
                 type="text"
                 value={telefonoWhatsapp}
                 onChange={(e) => setTelefonoWhatsapp(e.target.value)}
-                placeholder="51963810237"
+                placeholder={WHATSAPP_NUMBER}
                 className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 text-slate-900 font-mono text-sm transition-all shadow-sm"
               />
               <p className="text-[11px] text-slate-400 mt-1">
@@ -436,7 +437,7 @@ export const GestorHeroView = () => {
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <span className="px-3 py-1.5 rounded-full bg-emerald-600 text-white text-[11px] font-bold shadow-sm inline-flex items-center gap-1.5">
                     <PhoneCall className="w-3 h-3" />
-                    <span>WhatsApp: {telefonoWhatsapp || '51963810237'}</span>
+                    <span>WhatsApp: {resolveWhatsAppNumber(telefonoWhatsapp)}</span>
                   </span>
                   <span className="px-3 py-1.5 rounded-full bg-white/10 text-amber-200 text-[11px] font-semibold border border-white/15">
                     Buenos Aires & Villa España 📍

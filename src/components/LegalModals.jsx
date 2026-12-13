@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { WHATSAPP_DISPLAY, WHATSAPP_LOCAL_EXAMPLE } from '../services/whatsapp';
 import { db, collections, addDoc, serverTimestamp } from '../services/firebase';
 import { 
   BookOpen, 
@@ -279,7 +280,7 @@ export const LegalModals = ({
                           required
                           value={formData.telefono}
                           onChange={(e) => setFormData({ ...formData, telefono: e.target.value })}
-                          placeholder="Ej. 963810237"
+                          placeholder={`Ej. ${WHATSAPP_LOCAL_EXAMPLE}`}
                           className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-brand-600"
                         />
                       </div>
@@ -551,7 +552,7 @@ export const LegalModals = ({
               <div>
                 <h4 className="font-bold text-slate-900 text-sm mb-1">5. Canales de Atención</h4>
                 <p>
-                  Cualquier consulta respecto a nuestros productos puede canalizarse a través de nuestra línea de WhatsApp oficial +51 963 810 237 o de manera presencial en nuestras sedes de Nuevo Chimbote y Chimbote.
+                  Cualquier consulta respecto a nuestros productos puede canalizarse a través de nuestra línea de WhatsApp oficial {WHATSAPP_DISPLAY} o de manera presencial en nuestras sedes de Nuevo Chimbote y Chimbote.
                 </p>
               </div>
             </div>

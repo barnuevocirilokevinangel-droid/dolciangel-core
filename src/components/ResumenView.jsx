@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useApp, SEDES } from '../context/AppContext';
 import { CATEGORIAS } from '../data/initialCatalog';
 import { calculateNetMargin, getProductCost } from '../services/productUtils';
+import { buildWhatsAppUrl } from '../services/whatsapp';
 import { 
   BarChart3, 
   Calendar, 
@@ -146,8 +147,7 @@ export const ResumenView = () => {
       `🧁 *Top Categorías:*\n` +
       CATEGORIAS.map(c => `• ${c.label}: ${categoriaDesglose.counts[c.id] || 0} un. (S/ ${(categoriaDesglose.totals[c.id] || 0).toFixed(2)})`).join('\n');
 
-    const encoded = encodeURI(text);
-    window.open(`https://api.whatsapp.com/send?text=${encoded}`, '_blank');
+    window.open(buildWhatsAppUrl(text), '_blank');
   };
 
   return (

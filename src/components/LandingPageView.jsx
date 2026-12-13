@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { db, doc, onSnapshot } from '../services/firebase';
+import { WHATSAPP_NUMBER, WHATSAPP_DISPLAY, resolveWhatsAppNumber, buildWhatsAppUrl } from '../services/whatsapp';
 import { LegalModals } from './LegalModals';
 import { 
   Sparkles, 
@@ -23,7 +24,7 @@ const DEFAULT_CONFIG = {
   subtitulo: 'Elaboración diaria con ingredientes seleccionados.\nEncuéntranos en Villa España y Nuevo Chimbote.',
   imagenUrl: 'assets/hero/cheesecake-maracuya.png',
   avisoSuperior: '✨ Atención hoy en Buenos Aires de 3:00 PM a 10:00 PM • Pedidos y delivery vía WhatsApp',
-  telefonoWhatsapp: '51963810237'
+  telefonoWhatsapp: WHATSAPP_NUMBER
 };
 
 export const LandingPageView = ({ onNavigate }) => {
@@ -50,7 +51,7 @@ export const LandingPageView = ({ onNavigate }) => {
           subtitulo: data.subtitulo || prev.subtitulo,
           imagenUrl: data.imagenUrl || prev.imagenUrl,
           avisoSuperior: data.avisoSuperior !== undefined ? data.avisoSuperior : prev.avisoSuperior,
-          telefonoWhatsapp: data.telefonoWhatsapp || prev.telefonoWhatsapp
+          telefonoWhatsapp: resolveWhatsAppNumber(data.telefonoWhatsapp || prev.telefonoWhatsapp)
         }));
       }
     }, (err) => {
@@ -61,9 +62,8 @@ export const LandingPageView = ({ onNavigate }) => {
   }, []);
 
   const handleOpenWhatsApp = () => {
-    const phone = webConfig.telefonoWhatsapp || '51963810237';
-    const msg = encodeURIComponent('¡Hola Dolciangel! 🧁 Deseo consultar por disponibilidad de postres y pedidos.');
-    window.open(`https://wa.me/${phone}?text=${msg}`, '_blank');
+    const msg = '¡Hola Dolciangel! 🧁 Deseo consultar por disponibilidad de postres y pedidos.';
+    window.open(buildWhatsAppUrl(msg, webConfig.telefonoWhatsapp), '_blank');
   };
 
   const handleClubSubmit = (e) => {
@@ -361,7 +361,7 @@ export const LandingPageView = ({ onNavigate }) => {
                       className="form-input" 
                       id="flPhone" 
                       type="tel" 
-                      placeholder="+51 963 810 237" 
+                      placeholder={WHATSAPP_DISPLAY} 
                       required 
                       value={clubPhone}
                       onChange={(e) => setClubPhone(e.target.value)}

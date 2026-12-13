@@ -8,6 +8,7 @@ import {
   getCategoryIcon,
   sortProductsForCarta
 } from '../services/productUtils';
+import { buildWhatsAppUrl } from '../services/whatsapp';
 import { ProductImage } from './ProductImage';
 import { 
   Globe, 
@@ -300,12 +301,10 @@ export const CartaWebView = () => {
 
   // Generador de mensaje rápido de cotización por WhatsApp (para catering)
   const handleOpenWhatsAppQuote = (prod) => {
-    const telefono = '51963810237'; // Línea oficial de pedidos
-    const mensaje = encodeURIComponent(
+    const mensaje =
       `Hola Dolciangel 🍰, deseo consultar y cotizar el pedido especial de: *${prod.nombre}*` +
-      `\n\n¿Tienen disponibilidad para esta semana? ¡Muchas gracias!`
-    );
-    window.open(`https://wa.me/${telefono}?text=${mensaje}`, '_blank');
+      `\n\n¿Tienen disponibilidad para esta semana? ¡Muchas gracias!`;
+    window.open(buildWhatsAppUrl(mensaje), '_blank');
   };
 
   return (

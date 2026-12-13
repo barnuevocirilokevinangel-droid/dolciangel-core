@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { db, collections, onSnapshot, doc, setDoc, serverTimestamp } from '../services/firebase';
 import { getProductPrice, getProductStock, extractCategories, getCategoryIcon, sortProductsForCarta } from '../services/productUtils';
+import { WHATSAPP_NUMBER, resolveWhatsAppNumber, buildWhatsAppUrl } from '../services/whatsapp';
 import { LegalModals } from './LegalModals';
 import { 
   Sparkles, 
@@ -34,7 +35,7 @@ const DEFAULT_CONFIG = {
   titulo: 'Carta Digital del Día',
   subtitulo: 'Postres artesanales horneados diariamente con stock confirmado en vivo para Buenos Aires (Nuevo Chimbote).',
   avisoSuperior: '✨ Atención hoy en Buenos Aires de 3:00 PM a 10:00 PM • Pedidos y delivery vía WhatsApp',
-  telefonoWhatsapp: '51963810237'
+  telefonoWhatsapp: WHATSAPP_NUMBER
 };
 
 const HERO_DESSERTS = [
@@ -203,7 +204,7 @@ export const PublicCartaView = ({ onNavigate }) => {
           titulo: data.titulo || prev.titulo,
           subtitulo: data.subtitulo || prev.subtitulo,
           avisoSuperior: data.avisoSuperior !== undefined ? data.avisoSuperior : prev.avisoSuperior,
-          telefonoWhatsapp: data.telefonoWhatsapp || prev.telefonoWhatsapp
+          telefonoWhatsapp: resolveWhatsAppNumber(data.telefonoWhatsapp || prev.telefonoWhatsapp)
         }));
       }
     }, (err) => {
@@ -396,9 +397,8 @@ export const PublicCartaView = ({ onNavigate }) => {
 
   // Enviar pedido vía WhatsApp
   const handleOpenDirectChat = (customMsg) => {
-    const phone = webConfig.telefonoWhatsapp || '51963810237';
     const msg = customMsg || '¡Hola Dolciangel! 🧁 Deseo consultar la carta y disponibilidad de postres de hoy.';
-    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, '_blank');
+    window.open(buildWhatsAppUrl(msg, webConfig.telefonoWhatsapp), '_blank');
   };
 
   // Submit del Formulario de Checkout E-commerce
@@ -484,8 +484,7 @@ export const PublicCartaView = ({ onNavigate }) => {
       `⚡ *Método de Pago:* Yape / Plin / Efectivo\n\n` +
       `¡Hola Dolciangel! Acabo de confirmar mi pedido en la carta web. ¿Me confirman para realizar el pago por Yape? ¡Muchas gracias! ✨`;
 
-    const phone = webConfig.telefonoWhatsapp || '51963810237';
-    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(waMessage)}`, '_blank');
+    window.open(buildWhatsAppUrl(waMessage, webConfig.telefonoWhatsapp), '_blank');
 
     // Limpieza
     setCart([]);
@@ -1435,7 +1434,7 @@ export const PublicCartaView = ({ onNavigate }) => {
               </div>
 
               <div className="chk-yape-notice">
-                ⚡ <span>Al confirmar, serás derivado a nuestro <strong>WhatsApp oficial ({webConfig.telefonoWhatsapp || '51963810237'})</strong> para coordinar el comprobante de Yape/Plin.</span>
+                ⚡ <span>Al confirmar, serás derivado a nuestro <strong>WhatsApp oficial ({resolveWhatsAppNumber(webConfig.telefonoWhatsapp)})</strong> para coordinar el comprobante de Yape/Plin.</span>
               </div>
 
               <div className="chk-actions flex gap-3 pt-2">
