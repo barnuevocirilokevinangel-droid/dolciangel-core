@@ -282,13 +282,31 @@ export const PublicCartaView = ({ onNavigate }) => {
     });
   }, [availablePublicProducts, activeCatalogoTab, selectedCategory, searchTerm]);
 
-  // Operaciones del Carrito
+  // Operaciones del Carrito (+ S/ 1.00 automático de empaque/taper por unidad)
+  const PACKAGING_FEE_PER_UNIT = 1.0;
+
   const cartCount = useMemo(() => {
     return cart.reduce((acc, it) => acc + (it.qty || 0), 0);
   }, [cart]);
 
+  const cartSubtotal = useMemo(() => {
+    return Number(cart.reduce((acc, it) => acc + (it.precioNum * it.qty), 0).toFixed(2));
+  }, [cart]);
+
+  const empaqueTotal = useMemo(() => {
+    return Number((cartCount * PACKAGING_FEE_PER_UNIT).toFixed(2));
+  }, [cartCount]);
+
   const cartTotal = useMemo(() => {
-    return cart.reduce((acc, it) => acc + (it.precioNum * it.qty), 0);
+    return Number((cartSubtotal + empaqueTotal).toFixed(2));
+  }, [cartSubtotal, empaqueTotal]);
+
+  const cartQtyById = useMemo(() => {
+    const map = {};
+    cart.forEach((it) => {
+      map[String(it.id)] = it.qty || 0;
+    });
+    return map;
   }, [cart]);
 
   const triggerCartBadgePulse = () => {
@@ -424,6 +442,9 @@ export const PublicCartaView = ({ onNavigate }) => {
 
     setIsSubmittingOrder(true);
     const orderId = `WEB-${Date.now().toString().slice(-6)}`;
+    const subtotalProductos = cartSubtotal;
+    const empaqueUnidades = cartCount;
+    const empaqueMonto = empaqueTotal;
     const total = cartTotal;
     const modalidadTexto = chkTipoEntrega === 'DELIVERY'
       ? `🛵 Delivery a domicilio`
@@ -449,6 +470,9 @@ export const PublicCartaView = ({ onNavigate }) => {
         precio: i.precioNum,
         subtotal: Number((i.precioNum * i.qty).toFixed(2))
       })),
+      subtotalProductos: Number(subtotalProductos.toFixed(2)),
+      empaqueUnidades,
+      empaqueTotal: Number(empaqueMonto.toFixed(2)),
       total: Number(total.toFixed(2)),
       sede: 'BA',
       sedeNombre: 'Buenos Aires',
@@ -480,6 +504,8 @@ export const PublicCartaView = ({ onNavigate }) => {
       `📱 *WhatsApp:* ${cleanPhone}\n` +
       `${entregaLinea}${notasLinea}\n\n` +
       `🛒 *DETALLE DEL PEDIDO:*\n${itemsText}\n\n` +
+      `🧾 *Subtotal productos:* S/ ${subtotalProductos.toFixed(2)}\n` +
+      `📦 *Empaque / Taper (${empaqueUnidades} unid.):* S/ ${empaqueMonto.toFixed(2)}\n` +
       `💰 *TOTAL A PAGAR: S/ ${total.toFixed(2)}*\n` +
       `⚡ *Método de Pago:* Yape / Plin / Efectivo\n\n` +
       `¡Hola Dolciangel! Acabo de confirmar mi pedido en la carta web. ¿Me confirman para realizar el pago por Yape? ¡Muchas gracias! ✨`;
@@ -849,9 +875,9 @@ export const PublicCartaView = ({ onNavigate }) => {
               </button>
             </div>
 
-            {/* Chips de Categorías */}
+            {/* Chips de Categorías (deslizable horizontal en 1 fila en móvil) */}
             <div className="cats-wrap cats-wrap--visual reveal-item">
-              <div className="cats" id="catsBar" role="tablist" aria-label="Filtrar por categoría">
+              <div className="cats overflow-x-auto flex-nowrap no-scrollbar" id="catsBar" role="tablist" aria-label="Filtrar por categoría">
                 <button
                   type="button"
                   className={`cat-chip ${selectedCategory === 'todos' ? 'is-active' : ''}`}
@@ -940,8 +966,8 @@ export const PublicCartaView = ({ onNavigate }) => {
               {filteredProducts.length} producto{filteredProducts.length !== 1 ? 's' : ''} disponible{filteredProducts.length !== 1 ? 's' : ''}
             </p>
 
-            {/* Grid de Productos con Microinteracciones y Stock en Vivo */}
-            <div className="products" id="productsGrid" aria-live="polite">
+            {/* Grid de Productos: 2 columnas compactas en móvil, 3-4 en tablet/desktop */}
+            <div className="products grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4 pb-24" id="productsGrid" aria-live="polite">
               {filteredProducts.length === 0 ? (
                 <div className="empty" style={{ gridColumn: '1/-1' }}>
                   <div className="empty__ico">🧁</div>
@@ -967,6 +993,7 @@ export const PublicCartaView = ({ onNavigate }) => {
                   const isUltimas = !p.esPedidoGrande && stockBA > 0 && stockBA <= 3;
                   const resolvedImg = !imgErrors[p.id] ? resolveProductImg(p) : null;
                   const categoryIcon = getCategoryIcon(p.categoria);
+                  const qtyInCart = cartQtyById[String(p.id)] || 0;
 
                   return (
                     <div 
@@ -980,8 +1007,8 @@ export const PublicCartaView = ({ onNavigate }) => {
                         }`}
                         onClick={() => setSelectedProductModal(p)}
                       >
-                        {/* 1. Contenedor Superior: Imagen fija 1:1 (aspect-square) ocupando todo el cuadro sin bordes blancos */}
-                        <div className="card__img aspect-square w-full overflow-hidden rounded-2xl relative select-none bg-[#FDFBF7]">
+                        {/* 1. Imagen cuadrada 1:1 ocupando todo el cuadro */}
+                        <div className="card__img aspect-square w-full overflow-hidden rounded-xl md:rounded-2xl relative select-none bg-[#FDFBF7]">
                           {resolvedImg ? (
                             <img 
                               className="card__img-real is-loaded w-full h-full object-cover object-center transition-transform duration-300 group-hover:scale-105 select-none" 
@@ -991,73 +1018,95 @@ export const PublicCartaView = ({ onNavigate }) => {
                               onError={() => setImgErrors(prev => ({ ...prev, [p.id]: true }))}
                             />
                           ) : (
-                            /* 2. Fallback Estilizado para productos sin foto (ej. Café Mocca) */
-                            <div className="card__img-fallback w-full h-full flex flex-col items-center justify-center p-4 text-center bg-gradient-to-br from-[#FFFDF9] via-[#FDFBF7] to-[#F5ECE0] select-none">
-                              <span className="text-4xl sm:text-5xl select-none filter drop-shadow-xs transition-transform duration-300 group-hover:scale-110">
+                            <div className="card__img-fallback w-full h-full flex flex-col items-center justify-center p-3 text-center bg-gradient-to-br from-[#FFFDF9] via-[#FDFBF7] to-[#F5ECE0] select-none">
+                              <span className="text-3xl sm:text-5xl select-none filter drop-shadow-xs transition-transform duration-300 group-hover:scale-110">
                                 {categoryIcon || '🧁'}
                               </span>
-                              <span className="font-serif font-bold text-xs sm:text-sm text-[#4A2D19] mt-2 line-clamp-2 max-w-[90%] text-center leading-snug">
+                              <span className="font-serif font-bold text-xs sm:text-sm text-[#4A2D19] mt-1.5 line-clamp-2 max-w-[90%] text-center leading-snug">
                                 {p.nombre}
-                              </span>
-                              <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-800/60 mt-1">
-                                {p.categoria || 'Dolciangel'}
                               </span>
                             </div>
                           )}
 
-                          {/* Badges de Stock: ✨ EN VITRINA posicionado con absolute top-3 left-3 z-10 */}
-                          <div className="card__tags absolute top-3 left-3 z-10 pointer-events-none">
+                          {/* Badge de stock discreto en móvil */}
+                          <div className="card__tags absolute top-1.5 left-1.5 md:top-3 md:left-3 z-10 pointer-events-none">
                             {isAgotado ? (
-                              <span className="card__tag" style={{ background: '#FEE2E2', color: '#991B1B', borderColor: '#F87171' }}>
-                                🛑 Agotado hoy en vitrina
+                              <span className="card__tag !text-[9px] md:!text-[10px] !px-1.5 !py-0.5 md:!px-2.5 md:!py-1" style={{ background: '#FEE2E2', color: '#991B1B', borderColor: '#F87171' }}>
+                                Agotado
                               </span>
                             ) : isUltimas ? (
-                              <span className="card__tag" style={{ background: '#FEF3C7', color: '#92400E', borderColor: '#FCD34D' }}>
-                                ⚡ ¡Últimas {stockBA} porciones!
+                              <span className="card__tag !text-[9px] md:!text-[10px] !px-1.5 !py-0.5 md:!px-2.5 md:!py-1" style={{ background: '#FEF3C7', color: '#92400E', borderColor: '#FCD34D' }}>
+                                ⚡ Últimas {stockBA}
                               </span>
                             ) : !p.esPedidoGrande ? (
-                              <span className="card__tag" style={{ background: '#E8F5E9', color: '#1B5E20', borderColor: '#81C784' }}>
-                                ✨ EN VITRINA{stockBA > 0 ? ` (${stockBA})` : ''}
+                              <span className="card__tag !text-[9px] md:!text-[10px] !px-1.5 !py-0.5 md:!px-2.5 md:!py-1" style={{ background: '#E8F5E9', color: '#1B5E20', borderColor: '#81C784' }}>
+                                ✨ EN VITRINA
                               </span>
                             ) : (
-                              <span className="card__tag" style={{ background: '#E0F2FE', color: '#0369A1', borderColor: '#7DD3FC' }}>
+                              <span className="card__tag !text-[9px] md:!text-[10px] !px-1.5 !py-0.5 md:!px-2.5 md:!py-1" style={{ background: '#E0F2FE', color: '#0369A1', borderColor: '#7DD3FC' }}>
                                 🎂 A Pedido
                               </span>
                             )}
                           </div>
                         </div>
 
-                        {/* 3. Cuerpo de la Tarjeta: Alineación vertical perfecta (flex-1 flex flex-col justify-between) */}
-                        <div className="card__body flex-1 flex flex-col justify-between p-3.5 sm:p-4">
-                          {/* Título y descripción arriba */}
+                        {/* 2. Cuerpo compacto en móvil, completo en desktop */}
+                        <div className="card__body flex-1 flex flex-col justify-between p-2 sm:p-3.5">
                           <div>
-                            <div className="card__name font-serif font-bold text-base sm:text-lg text-[#1C0C04] line-clamp-2 leading-snug">
+                            <div className="card__name font-serif font-bold text-sm md:text-base text-[#1C0C04] line-clamp-2 leading-snug">
                               {p.nombre}
                             </div>
-                            <div className="card__desc text-xs text-[#5B3920]/80 line-clamp-2 mt-1">
+                            <div className="card__desc hidden md:block text-xs text-[#5B3920]/80 line-clamp-2 mt-1">
                               {p.descripcion || 'Horneado artesanal con ingredientes de primera calidad.'}
                             </div>
                           </div>
 
-                          {/* Precio, botón + Añadir y enlace Ver anclados en la parte inferior */}
-                          <div className="card__foot pt-3 mt-3 border-t border-amber-900/10 flex items-center justify-between gap-2">
-                            <span className="card__price font-serif text-lg font-black text-[#1C0C04] tracking-tight">
+                          {/* Pie limpio: Precio + botón táctil + Añadir o selector - N + */}
+                          <div className="card__foot pt-2 mt-2 md:pt-3 md:mt-3 border-t border-amber-900/10 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                            <span className="card__price font-serif text-sm sm:text-base md:text-lg font-black text-[#1C0C04] tracking-tight whitespace-nowrap">
                               S/ {price.toFixed(2)}
                             </span>
-                            <div className="flex items-center gap-2">
-                              <button 
-                                className={`btn-card-add ${isAgotado ? 'opacity-40 pointer-events-none' : ''}`}
-                                type="button" 
-                                disabled={isAgotado}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleAddToCart(p);
-                                }} 
-                                title={isAgotado ? 'Producto agotado' : 'Añadir al carrito'}
-                              >
-                                {isAgotado ? 'Agotado' : '+ Añadir'}
-                              </button>
-                              <span className="card__pedir text-xs font-semibold text-amber-900/70 hover:text-amber-950 transition-colors">
+                            <div className="flex items-center justify-end gap-1.5 w-full sm:w-auto">
+                              {qtyInCart > 0 && !isAgotado ? (
+                                <div
+                                  className="inline-flex items-center justify-between gap-1 rounded-full bg-emerald-700 text-white px-1 py-0.5 shadow-xs w-full sm:w-auto"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdateCartQty(p.id, -1)}
+                                    aria-label="Restar unidad"
+                                    className="w-7 h-7 rounded-full hover:bg-emerald-800 flex items-center justify-center font-black text-sm leading-none"
+                                  >
+                                    −
+                                  </button>
+                                  <span className="min-w-[18px] text-center text-xs font-extrabold">
+                                    {qtyInCart}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAddToCart(p, 1)}
+                                    aria-label="Sumar unidad"
+                                    className="w-7 h-7 rounded-full hover:bg-emerald-800 flex items-center justify-center font-black text-sm leading-none"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              ) : (
+                                <button 
+                                  className={`btn-card-add w-full sm:w-auto !px-2.5 !py-1.5 !text-xs font-extrabold whitespace-nowrap text-center ${isAgotado ? 'opacity-40 pointer-events-none' : ''}`}
+                                  type="button" 
+                                  disabled={isAgotado}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleAddToCart(p);
+                                  }} 
+                                  title={isAgotado ? 'Producto agotado' : 'Añadir al carrito'}
+                                >
+                                  {isAgotado ? 'Agotado' : '+ Añadir'}
+                                </button>
+                              )}
+                              <span className="card__pedir hidden md:inline text-xs font-semibold text-amber-900/70 hover:text-amber-950 transition-colors">
                                 Ver →
                               </span>
                             </div>
@@ -1243,12 +1292,22 @@ export const PublicCartaView = ({ onNavigate }) => {
 
             {cart.length > 0 && (
               <div className="cart-drawer__ft" id="cartFoot" style={{ display: 'flex' }}>
+                <div className="space-y-1.5 text-xs text-[#4A2D19] pb-2 border-b border-amber-900/10">
+                  <div className="flex items-center justify-between">
+                    <span>Subtotal productos</span>
+                    <span className="font-bold">S/ {cartSubtotal.toFixed(2)}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-amber-900/80">
+                    <span>Empaque / Taper ({cartCount} unid. × S/ 1.00)</span>
+                    <span className="font-bold">S/ {empaqueTotal.toFixed(2)}</span>
+                  </div>
+                </div>
                 <div className="cart-total-row">
-                  <span>Total estimado</span>
+                  <span>Total a Pagar</span>
                   <strong id="cartTotal">S/ {cartTotal.toFixed(2)}</strong>
                 </div>
                 <button 
-                  className="btn btn--primary btn--lg w-full flex items-center justify-center gap-2" 
+                  className="w-full py-3.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-sm shadow-md transition-all active:scale-95 flex items-center justify-center gap-2" 
                   id="btnGoCheckout" 
                   type="button" 
                   onClick={() => {
@@ -1427,6 +1486,16 @@ export const PublicCartaView = ({ onNavigate }) => {
                     </div>
                   ))}
                 </div>
+                <div className="space-y-1 pt-2 mt-1 border-t border-amber-900/10 text-xs text-[#4A2D19]">
+                  <div className="flex justify-between items-center">
+                    <span>Subtotal productos:</span>
+                    <strong>S/ {cartSubtotal.toFixed(2)}</strong>
+                  </div>
+                  <div className="flex justify-between items-center text-amber-900/80">
+                    <span>Empaque / Taper ({cartCount} unid. × S/ 1.00):</span>
+                    <strong>S/ {empaqueTotal.toFixed(2)}</strong>
+                  </div>
+                </div>
                 <div className="chk-summary__total-row">
                   <span>Total a Pagar:</span>
                   <strong id="chkSummaryTotal">S/ {cartTotal.toFixed(2)}</strong>
@@ -1437,17 +1506,17 @@ export const PublicCartaView = ({ onNavigate }) => {
                 ⚡ <span>Al confirmar, serás derivado a nuestro <strong>WhatsApp oficial ({resolveWhatsAppNumber(webConfig.telefonoWhatsapp)})</strong> para coordinar el comprobante de Yape/Plin.</span>
               </div>
 
-              <div className="chk-actions flex gap-3 pt-2">
+              <div className="flex items-stretch gap-2.5 pt-2">
                 <button 
                   type="button" 
-                  className="btn btn--outline flex-1" 
+                  className="px-4 py-3 rounded-xl border border-amber-900/20 bg-white hover:bg-amber-50 text-[#2C1810] font-bold text-xs sm:text-sm transition-all shrink-0" 
                   onClick={() => setIsCheckoutOpen(false)}
                 >
                   Volver
                 </button>
                 <button 
                   type="submit" 
-                  className="btn btn--primary btn--lg flex-2" 
+                  className="flex-1 min-w-0 px-4 py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-extrabold text-xs sm:text-sm shadow-md transition-all active:scale-95 text-center leading-tight" 
                   disabled={isSubmittingOrder}
                 >
                   {isSubmittingOrder ? 'Registrando...' : 'Confirmar Pedido vía WhatsApp 🚀'}
@@ -1557,10 +1626,10 @@ export const PublicCartaView = ({ onNavigate }) => {
         </div>
       </footer>
 
-      {/* FAB WhatsApp Flotante */}
+      {/* FAB WhatsApp Flotante (oculto en móvil porque ya existe en el header móvil) */}
       <button 
         type="button"
-        className={`fab fixed z-40 transition-all duration-300 shadow-2xl active:scale-95 ${
+        className={`fab !hidden md:!flex fixed z-40 transition-all duration-300 shadow-2xl active:scale-95 ${
           cartCount > 0 ? '!bottom-[92px] sm:!bottom-6 !right-4 sm:!right-6' : '!bottom-20 sm:!bottom-6 !right-4 sm:!right-6'
         }`}
         id="fabWa" 
