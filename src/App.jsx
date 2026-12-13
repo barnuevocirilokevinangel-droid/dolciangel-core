@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
+import { PublicCartProvider } from './context/PublicCartContext';
 import { Header } from './components/Header';
 import { BottomNav } from './components/BottomNav';
 import { LoginModal } from './components/LoginModal';
@@ -280,12 +281,7 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // 1. RUTA /carta: Carta digital interactiva para clientes (Sin PIN)
-  if (currentRoute === 'carta') {
-    return <PublicCartaView onNavigate={handleNavigate} />;
-  }
-
-  // 2. RUTA /core (o /admin): Punto de Venta y Gestión protegido por PIN de colaborador
+  // 1. RUTA /core (o /admin): Punto de Venta y Gestión protegido por PIN de colaborador
   if (currentRoute === 'core') {
     return (
       <AppProvider>
@@ -296,6 +292,14 @@ export default function App() {
     );
   }
 
-  // 3. RUTA /: Landing page pública de presentación (Hero, marca, locales en Nuevo Chimbote y Chimbote) (Sin PIN)
-  return <LandingPageView onNavigate={handleNavigate} />;
+  // 2. RUTAS PÚBLICAS (/ y /carta): Carrito compartido en memoria + localStorage
+  return (
+    <PublicCartProvider>
+      {currentRoute === 'carta' ? (
+        <PublicCartaView onNavigate={handleNavigate} />
+      ) : (
+        <LandingPageView onNavigate={handleNavigate} />
+      )}
+    </PublicCartProvider>
+  );
 }

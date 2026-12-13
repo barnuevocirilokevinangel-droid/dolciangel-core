@@ -61,6 +61,7 @@ export const AdminProductManager = () => {
   const [formCosto, setFormCosto] = useState('');
   const [formPrecioBA, setFormPrecioBA] = useState('');
   const [formPrecioVE, setFormPrecioVE] = useState('');
+  const [formPrecioAnterior, setFormPrecioAnterior] = useState('');
   const [formStockBA, setFormStockBA] = useState('10');
   const [formStockVE, setFormStockVE] = useState('10');
   const [formEsPedidoGrande, setFormEsPedidoGrande] = useState(false);
@@ -145,6 +146,7 @@ export const AdminProductManager = () => {
     setFormCosto('');
     setFormPrecioBA('');
     setFormPrecioVE('');
+    setFormPrecioAnterior('');
     setFormStockBA('10');
     setFormStockVE('10');
     setFormEsPedidoGrande(false);
@@ -173,6 +175,7 @@ export const AdminProductManager = () => {
     setFormCosto(p.costoElaboracion?.toString() || p.costo?.toString() || '');
     setFormPrecioBA(getProductPrice(p, 'BA').toString());
     setFormPrecioVE(getProductPrice(p, 'VE').toString());
+    setFormPrecioAnterior(Number(p.precioAnterior) > 0 ? String(p.precioAnterior) : '');
     setFormStockBA(getProductStock(p, 'BA').toString());
     setFormStockVE(getProductStock(p, 'VE').toString());
     setFormEsPedidoGrande(Boolean(p.esPedidoGrande));
@@ -205,6 +208,8 @@ export const AdminProductManager = () => {
     const costo = parseFloat(formCosto) || 0;
     const pBA = parseFloat(formPrecioBA) || 0;
     const pVE = parseFloat(formPrecioVE) || pBA;
+    const parsedAnterior = parseFloat(formPrecioAnterior);
+    const precioAnteriorVal = Number.isFinite(parsedAnterior) && parsedAnterior > 0 ? Number(parsedAnterior.toFixed(2)) : null;
     const sBA = parseInt(formStockBA, 10) || 0;
     const sVE = parseInt(formStockVE, 10) || 0;
 
@@ -246,6 +251,7 @@ export const AdminProductManager = () => {
         precio: pBA,
         precio_BA: pBA,
         precio_VE: pVE,
+        precioAnterior: precioAnteriorVal,
         stock: {
           buenosAires: sBA,
           villaEspana: sVE
@@ -1000,6 +1006,33 @@ export const AdminProductManager = () => {
                           </div>
                         )}
                       </div>
+                    </div>
+
+                    {/* Precio anterior / regular (opcional para Combos y ofertas con precio tachado) */}
+                    <div className="p-3.5 rounded-2xl bg-gradient-to-r from-amber-50/70 to-yellow-50/40 border border-amber-200 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <label className="font-bold text-amber-950 block">
+                          🏷️ Precio anterior / regular (opcional)
+                        </label>
+                        {parseFloat(formPrecioAnterior) > (parseFloat(formPrecioBA) || 0) && (parseFloat(formPrecioBA) || 0) > 0 && (
+                          <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            Ahorra S/ {(parseFloat(formPrecioAnterior) - (parseFloat(formPrecioBA) || 0)).toFixed(2)}
+                          </span>
+                        )}
+                      </div>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        step="0.10"
+                        min={0}
+                        value={formPrecioAnterior}
+                        onChange={(e) => setFormPrecioAnterior(e.target.value)}
+                        placeholder="Ej. 26.00 (dejar vacío si no tiene descuento)"
+                        className="w-full px-3 py-2 rounded-xl border border-amber-300 font-mono font-bold text-base sm:text-sm focus:outline-none bg-white text-slate-800"
+                      />
+                      <span className="text-[10px] text-amber-900/70 block">
+                        Ideal para <strong>Combos</strong> o promociones: si es mayor al precio de venta, aparecerá tachado con el badge de ahorro en la Carta Web.
+                      </span>
                     </div>
 
                     <div className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[10px] text-slate-600">

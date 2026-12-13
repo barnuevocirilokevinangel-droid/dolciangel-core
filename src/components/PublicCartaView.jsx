@@ -1,7 +1,9 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { db, collections, onSnapshot, doc, setDoc, serverTimestamp } from '../services/firebase';
-import { getProductPrice, getProductStock, extractCategories, getCategoryIcon, sortProductsForCarta } from '../services/productUtils';
+import { getProductPrice, getProductStock, extractCategories, getCategoryIcon, sortProductsForCarta, getProductUrgencyBadge, getProductDiscountInfo } from '../services/productUtils';
 import { WHATSAPP_NUMBER, resolveWhatsAppNumber, buildWhatsAppUrl } from '../services/whatsapp';
+import { usePublicCart } from '../context/PublicCartContext';
+import { PublicCartOverlay } from './PublicCartOverlay';
 import { LegalModals } from './LegalModals';
 import { 
   Sparkles, 
@@ -144,25 +146,16 @@ export const PublicCartaView = ({ onNavigate }) => {
   const [activeFlavor, setActiveFlavor] = useState(0);
   const [isCakeTransitioning, setIsCakeTransitioning] = useState(false);
 
-  // 4. Estados de Carrito y Checkout
-  const [cart, setCart] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem('dg_cart') || '[]');
-    } catch (e) {
-      return [];
-    }
-  });
-  const [isCartOpen, setIsCartOpen] = useState(false);
-  const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
-  const [cartBadgePulse, setCartBadgePulse] = useState(false);
-
-  // Formulario Checkout
-  const [chkNombre, setChkNombre] = useState('');
-  const [chkTelefono, setChkTelefono] = useState('');
-  const [chkTipoEntrega, setChkTipoEntrega] = useState('DELIVERY'); // 'DELIVERY' | 'RECOJO'
-  const [chkDireccion, setChkDireccion] = useState('');
-  const [chkNotas, setChkNotas] = useState('');
-  const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
+  // 4. Carrito Compartido entre Landing (/) y Carta (/carta)
+  const {
+    setCart,
+    cartCount,
+    cartQtyById,
+    cartBadgePulse,
+    setIsCartOpen,
+    addToCart,
+    updateCartQty
+  } = usePublicCart();
 
   // 5. Estados de Modales
   const [selectedProductModal, setSelectedProductModal] = useState(null);
@@ -184,15 +177,6 @@ export const PublicCartaView = ({ onNavigate }) => {
       setToast(null);
     }, 3200);
   };
-
-  // Guardar carrito en localStorage
-  useEffect(() => {
-    try {
-      localStorage.setItem('dg_cart', JSON.stringify(cart));
-    } catch (e) {
-      console.warn('Error guardando carrito:', e);
-    }
-  }, [cart]);
 
   // Suscripción en tiempo real a 'configuracion/web_publica'
   useEffect(() => {
@@ -282,96 +266,24 @@ export const PublicCartaView = ({ onNavigate }) => {
     });
   }, [availablePublicProducts, activeCatalogoTab, selectedCategory, searchTerm]);
 
-  // Operaciones del Carrito (+ S/ 1.00 automático de empaque/taper por unidad)
-  const PACKAGING_FEE_PER_UNIT = 1.0;
-
-  const cartCount = useMemo(() => {
-    return cart.reduce((acc, it) => acc + (it.qty || 0), 0);
-  }, [cart]);
-
-  const cartSubtotal = useMemo(() => {
-    return Number(cart.reduce((acc, it) => acc + (it.precioNum * it.qty), 0).toFixed(2));
-  }, [cart]);
-
-  const empaqueTotal = useMemo(() => {
-    return Number((cartCount * PACKAGING_FEE_PER_UNIT).toFixed(2));
-  }, [cartCount]);
-
-  const cartTotal = useMemo(() => {
-    return Number((cartSubtotal + empaqueTotal).toFixed(2));
-  }, [cartSubtotal, empaqueTotal]);
-
-  const cartQtyById = useMemo(() => {
-    const map = {};
-    cart.forEach((it) => {
-      map[String(it.id)] = it.qty || 0;
-    });
-    return map;
-  }, [cart]);
-
-  const triggerCartBadgePulse = () => {
-    setCartBadgePulse(true);
-    setTimeout(() => setCartBadgePulse(false), 400);
-  };
+  // Productos de categoría Combos (si existen visibles)
+  const comboProducts = useMemo(() => {
+    return availablePublicProducts.filter(
+      (p) => (p.categoria || '').toLowerCase() === 'combos' && !p.esPedidoGrande
+    );
+  }, [availablePublicProducts]);
 
   const handleAddToCart = (product, qtyToAdd = 1) => {
-    const stockBA = getProductStock(product, 'BA');
-    const price = getProductPrice(product, 'BA');
-
-    // Validación de stock solo para productos de vitrina diaria
-    if (!product.esPedidoGrande && stockBA <= 0) {
-      showToast(`El producto "${product.nombre}" está agotado hoy en vitrina`, 'warning');
-      return;
-    }
-
-    setCart(prev => {
-      const existingIdx = prev.findIndex(item => String(item.id) === String(product.id));
-      if (existingIdx !== -1) {
-        const currentQty = prev[existingIdx].qty;
-        if (!product.esPedidoGrande && (currentQty + qtyToAdd) > stockBA) {
-          showToast(`Solo quedan ${stockBA} porciones disponibles de "${product.nombre}" hoy`, 'warning');
-          return prev;
-        }
-        const updated = [...prev];
-        updated[existingIdx] = {
-          ...updated[existingIdx],
-          qty: currentQty + qtyToAdd
-        };
-        return updated;
-      }
-
-      if (!product.esPedidoGrande && qtyToAdd > stockBA) {
-        showToast(`Solo quedan ${stockBA} porciones disponibles hoy`, 'warning');
-        return prev;
-      }
-
-      return [
-        ...prev,
-        {
-          id: product.id,
-          rawId: product.id,
-          nombre: product.nombre,
-          em: '🍰',
-          precioNum: price,
-          precioFormatted: `S/ ${price.toFixed(2)}`,
-          qty: qtyToAdd,
-          esPedidoGrande: Boolean(product.esPedidoGrande),
-          image: resolveProductImg(product)
-        }
-      ];
-    });
-
-    triggerCartBadgePulse();
-    showToast(`✨ Añadido: ${product.nombre}`, 'success');
+    addToCart(product, qtyToAdd, showToast);
   };
 
   const handleAddHeroToCart = () => {
     const heroItem = HERO_DESSERTS[activeFlavor];
     setCart(prev => {
-      const existingIdx = prev.findIndex(item => item.id === heroItem.id);
+      const existingIdx = prev.findIndex(item => String(item.id) === String(heroItem.id));
       if (existingIdx !== -1) {
         const updated = [...prev];
-        updated[existingIdx].qty += 1;
+        updated[existingIdx] = { ...updated[existingIdx], qty: updated[existingIdx].qty + 1 };
         return updated;
       }
       return [
@@ -389,135 +301,17 @@ export const PublicCartaView = ({ onNavigate }) => {
         }
       ];
     });
-    triggerCartBadgePulse();
     showToast(`✨ Añadido: ${heroItem.titlePlain}`, 'success');
   };
 
   const handleUpdateCartQty = (id, delta) => {
-    setCart(prev => {
-      return prev.map(item => {
-        if (item.id === id) {
-          const newQty = item.qty + delta;
-          if (newQty <= 0) return null;
-          return { ...item, qty: newQty };
-        }
-        return item;
-      }).filter(Boolean);
-    });
-    triggerCartBadgePulse();
+    updateCartQty(id, delta, productos, showToast);
   };
 
-  const handleClearCart = () => {
-    setCart([]);
-    triggerCartBadgePulse();
-    showToast('Carrito vaciado', 'info');
-  };
-
-  // Enviar pedido vía WhatsApp
+  // Enviar consulta directa vía WhatsApp
   const handleOpenDirectChat = (customMsg) => {
     const msg = customMsg || '¡Hola Dolciangel! 🧁 Deseo consultar la carta y disponibilidad de postres de hoy.';
     window.open(buildWhatsAppUrl(msg, webConfig.telefonoWhatsapp), '_blank');
-  };
-
-  // Submit del Formulario de Checkout E-commerce
-  const handleCheckoutSubmit = async (e) => {
-    e.preventDefault();
-    if (cart.length === 0) return;
-
-    if (!chkNombre.trim()) {
-      showToast('Por favor ingresa tu nombre y apellido', 'error');
-      return;
-    }
-
-    const cleanPhone = chkTelefono.replace(/\D/g, '').trim();
-    if (cleanPhone.length !== 9 || !cleanPhone.startsWith('9')) {
-      showToast('Ingresa un número de celular peruano válido (9 dígitos comenzando con 9)', 'error');
-      return;
-    }
-
-    if (chkTipoEntrega === 'DELIVERY' && chkDireccion.trim().length < 5) {
-      showToast('Por favor ingresa tu dirección exacta de entrega y referencia', 'error');
-      return;
-    }
-
-    setIsSubmittingOrder(true);
-    const orderId = `WEB-${Date.now().toString().slice(-6)}`;
-    const subtotalProductos = cartSubtotal;
-    const empaqueUnidades = cartCount;
-    const empaqueMonto = empaqueTotal;
-    const total = cartTotal;
-    const modalidadTexto = chkTipoEntrega === 'DELIVERY'
-      ? `🛵 Delivery a domicilio`
-      : `🏪 Recojo en Tienda (Buenos Aires)`;
-    const direccionFinal = chkTipoEntrega === 'DELIVERY'
-      ? chkDireccion.trim()
-      : 'Local Buenos Aires: Av. Pacífico Mz. B Lt. 12, Nuevo Chimbote';
-
-    const orderPayload = {
-      id: orderId,
-      fecha: new Date().toISOString(),
-      cliente: {
-        nombre: chkNombre.trim(),
-        telefono: cleanPhone,
-        tipoEntrega: chkTipoEntrega,
-        direccion: direccionFinal,
-        notas: chkNotas.trim() || ''
-      },
-      items: cart.map(i => ({
-        id: String(i.id),
-        nombre: i.nombre,
-        cantidad: i.qty,
-        precio: i.precioNum,
-        subtotal: Number((i.precioNum * i.qty).toFixed(2))
-      })),
-      subtotalProductos: Number(subtotalProductos.toFixed(2)),
-      empaqueUnidades,
-      empaqueTotal: Number(empaqueMonto.toFixed(2)),
-      total: Number(total.toFixed(2)),
-      sede: 'BA',
-      sedeNombre: 'Buenos Aires',
-      estado: 'PENDIENTE_YAPE',
-      origen: 'CARTA_WEB_ECOMMERCE'
-    };
-
-    // 1. Guardar en Firestore 'pedidos_web'
-    try {
-      await setDoc(doc(db, 'pedidos_web', orderId), {
-        ...orderPayload,
-        timestamp: serverTimestamp()
-      });
-    } catch (err) {
-      console.warn('Aviso guardando en pedidos_web:', err);
-    }
-
-    // 2. Formateo exacto del mensaje de WhatsApp oficial
-    const itemsText = cart.map(i => `• *${i.qty}x* ${i.nombre} — S/ ${(i.precioNum * i.qty).toFixed(2)}`).join('\n');
-    const entregaLinea = chkTipoEntrega === 'DELIVERY'
-      ? `🛵 *Entrega:* Delivery: ${chkDireccion.trim()}`
-      : `🏪 *Entrega:* Recojo en Tienda (Buenos Aires, Nuevo Chimbote)`;
-    const notasLinea = chkNotas.trim() ? `\n📝 *Notas:* ${chkNotas.trim()}` : '';
-
-    const waMessage = 
-      `🧁 *¡NUEVO PEDIDO WEB DOLCIANGEL!* 🍰\n\n` +
-      `🆔 *Código:* #${orderId}\n` +
-      `👤 *Cliente:* ${chkNombre.trim()}\n` +
-      `📱 *WhatsApp:* ${cleanPhone}\n` +
-      `${entregaLinea}${notasLinea}\n\n` +
-      `🛒 *DETALLE DEL PEDIDO:*\n${itemsText}\n\n` +
-      `🧾 *Subtotal productos:* S/ ${subtotalProductos.toFixed(2)}\n` +
-      `📦 *Empaque / Taper (${empaqueUnidades} unid.):* S/ ${empaqueMonto.toFixed(2)}\n` +
-      `💰 *TOTAL A PAGAR: S/ ${total.toFixed(2)}*\n` +
-      `⚡ *Método de Pago:* Yape / Plin / Efectivo\n\n` +
-      `¡Hola Dolciangel! Acabo de confirmar mi pedido en la carta web. ¿Me confirman para realizar el pago por Yape? ¡Muchas gracias! ✨`;
-
-    window.open(buildWhatsAppUrl(waMessage, webConfig.telefonoWhatsapp), '_blank');
-
-    // Limpieza
-    setCart([]);
-    setIsCheckoutOpen(false);
-    setIsCartOpen(false);
-    setIsSubmittingOrder(false);
-    showToast('¡Pedido enviado con éxito! Abriendo WhatsApp... ✨', 'success');
   };
 
   const currentHero = HERO_DESSERTS[activeFlavor];
@@ -897,11 +691,13 @@ export const PublicCartaView = ({ onNavigate }) => {
 
                 {dynamicCategories.map(cat => {
                   const countInCat = availablePublicProducts.filter(p => p.categoria?.toLowerCase() === cat.id.toLowerCase()).length;
+                  if (cat.id === 'combos' && countInCat === 0) return null;
+                  const isCombos = cat.id === 'combos';
                   return (
                     <button
                       key={cat.id}
                       type="button"
-                      className={`cat-chip ${selectedCategory === cat.id ? 'is-active' : ''}`}
+                      className={`cat-chip ${selectedCategory === cat.id ? 'is-active' : ''} ${isCombos && selectedCategory !== cat.id ? '!border-amber-500/70 !bg-amber-50/90' : ''}`}
                       onClick={() => setSelectedCategory(cat.id)}
                       role="tab"
                       aria-selected={selectedCategory === cat.id}
@@ -910,7 +706,7 @@ export const PublicCartaView = ({ onNavigate }) => {
                         <span className="cat-chip__em">{cat.icon || '🧁'}</span>
                       </span>
                       <span className="cat-chip__content">
-                        <span className="cat-chip__name">{cat.label}</span>
+                        <span className="cat-chip__name">{isCombos ? '✨ Combos' : cat.label}</span>
                         <span className="cat-chip__count">{countInCat} producto{countInCat !== 1 ? 's' : ''}</span>
                       </span>
                       <span className="cat-chip__arrow" aria-hidden="true">↗</span>
@@ -966,6 +762,123 @@ export const PublicCartaView = ({ onNavigate }) => {
               {filteredProducts.length} producto{filteredProducts.length !== 1 ? 's' : ''} disponible{filteredProducts.length !== 1 ? 's' : ''}
             </p>
 
+            {/* Bloque Destacado de Combos (solo si existen combos visibles) */}
+            {comboProducts.length > 0 && activeCatalogoTab === 'vitrina' && selectedCategory === 'todos' && !searchTerm && (
+              <div className="mb-6 p-3.5 sm:p-5 rounded-3xl bg-gradient-to-br from-[#FBF6EC] via-[#FDFBF7] to-[#F3F8F4] border border-amber-400/50 shadow-sm">
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div>
+                    <span className="text-[10px] font-black uppercase tracking-widest text-[#8A6018]">
+                      ✨ Especiales para compartir
+                    </span>
+                    <h3 className="font-serif font-bold text-lg sm:text-xl text-[#1C0C04]">
+                      Combos Dolciangel
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory('combos')}
+                    className="text-xs font-extrabold text-[#1E3F2B] hover:underline whitespace-nowrap"
+                  >
+                    Ver todos →
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+                  {comboProducts.map((combo) => {
+                    const price = getProductPrice(combo, 'BA');
+                    const urgency = getProductUrgencyBadge(combo, 'BA');
+                    const discount = getProductDiscountInfo(combo, 'BA');
+                    const resolvedImg = !imgErrors[combo.id] ? resolveProductImg(combo) : null;
+                    const qtyInCart = cartQtyById[String(combo.id)] || 0;
+
+                    return (
+                      <div
+                        key={combo.id}
+                        onClick={() => setSelectedProductModal(combo)}
+                        className={`bg-white rounded-2xl border border-amber-400/40 overflow-hidden shadow-xs hover:shadow-md transition-all cursor-pointer flex flex-col justify-between ${
+                          urgency.isAgotado ? 'opacity-75' : ''
+                        }`}
+                      >
+                        <div className="relative aspect-square w-full overflow-hidden bg-[#FDFBF7]">
+                          {resolvedImg ? (
+                            <img
+                              src={resolvedImg}
+                              alt={combo.nombre}
+                              loading="lazy"
+                              className="w-full h-full object-cover"
+                              onError={() => setImgErrors((prev) => ({ ...prev, [combo.id]: true }))}
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-4xl">✨</div>
+                          )}
+                          {discount.hasDiscount && (
+                            <span className="absolute top-2 left-2 text-[9px] sm:text-[10px] font-black px-2 py-0.5 rounded-full bg-[#1E3F2B] text-[#DEC07A] shadow-xs">
+                              Ahorra S/ {discount.savings.toFixed(2)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="p-2.5 sm:p-3 flex-1 flex flex-col justify-between gap-2">
+                          <div className="font-serif font-bold text-sm text-[#1C0C04] line-clamp-2 leading-snug">
+                            {combo.nombre}
+                          </div>
+                          <div className="space-y-1.5">
+                            <div className="flex items-baseline gap-1.5 flex-wrap">
+                              <span className="font-serif font-black text-base text-[#1C0C04]">
+                                S/ {price.toFixed(2)}
+                              </span>
+                              {discount.hasDiscount && (
+                                <span className="text-xs font-semibold text-amber-900/50 line-through">
+                                  S/ {discount.precioAnterior.toFixed(2)}
+                                </span>
+                              )}
+                            </div>
+                            {qtyInCart > 0 && !urgency.isAgotado ? (
+                              <div
+                                className="inline-flex items-center justify-between gap-1 rounded-full bg-[#1E3F2B] text-white px-1 py-0.5 w-full"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateCartQty(combo.id, -1)}
+                                  className="w-7 h-7 rounded-full hover:bg-[#163020] font-black"
+                                >
+                                  −
+                                </button>
+                                <span className="text-xs font-extrabold">{qtyInCart}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddToCart(combo, 1)}
+                                  className="w-7 h-7 rounded-full hover:bg-[#163020] font-black"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={urgency.isAgotado}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleAddToCart(combo, 1);
+                                }}
+                                className={`w-full py-1.5 px-2.5 rounded-full text-xs font-extrabold transition-all active:scale-95 ${
+                                  urgency.isAgotado
+                                    ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                                    : 'bg-[#1E3F2B] hover:bg-[#163020] text-[#FFFDF8]'
+                                }`}
+                              >
+                                {urgency.isAgotado ? 'Agotado hoy' : '+ Añadir'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Grid de Productos: 2 columnas compactas en móvil, 3-4 en tablet/desktop */}
             <div className="products grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4 pb-24" id="productsGrid" aria-live="polite">
               {filteredProducts.length === 0 ? (
@@ -987,10 +900,10 @@ export const PublicCartaView = ({ onNavigate }) => {
                 </div>
               ) : (
                 filteredProducts.map((p, i) => {
-                  const stockBA = getProductStock(p, 'BA');
                   const price = getProductPrice(p, 'BA');
-                  const isAgotado = !p.esPedidoGrande && stockBA <= 0;
-                  const isUltimas = !p.esPedidoGrande && stockBA > 0 && stockBA <= 3;
+                  const urgency = getProductUrgencyBadge(p, 'BA');
+                  const discount = getProductDiscountInfo(p, 'BA');
+                  const isAgotado = urgency.isAgotado;
                   const resolvedImg = !imgErrors[p.id] ? resolveProductImg(p) : null;
                   const categoryIcon = getCategoryIcon(p.categoria);
                   const qtyInCart = cartQtyById[String(p.id)] || 0;
@@ -1028,26 +941,32 @@ export const PublicCartaView = ({ onNavigate }) => {
                             </div>
                           )}
 
-                          {/* Badge de stock discreto en móvil */}
+                          {/* Badge de stock inteligente (urgencia real) */}
                           <div className="card__tags absolute top-1.5 left-1.5 md:top-3 md:left-3 z-10 pointer-events-none">
-                            {isAgotado ? (
+                            {urgency.type === 'agotado' ? (
                               <span className="card__tag !text-[9px] md:!text-[10px] !px-1.5 !py-0.5 md:!px-2.5 md:!py-1" style={{ background: '#FEE2E2', color: '#991B1B', borderColor: '#F87171' }}>
-                                Agotado
+                                {urgency.text}
                               </span>
-                            ) : isUltimas ? (
-                              <span className="card__tag !text-[9px] md:!text-[10px] !px-1.5 !py-0.5 md:!px-2.5 md:!py-1" style={{ background: '#FEF3C7', color: '#92400E', borderColor: '#FCD34D' }}>
-                                ⚡ Últimas {stockBA}
+                            ) : urgency.type === 'urgencia' ? (
+                              <span className="card__tag !text-[9px] md:!text-[10px] !px-1.5 !py-0.5 md:!px-2.5 md:!py-1" style={{ background: '#FEF3C7', color: '#9A3412', borderColor: '#F59E0B' }}>
+                                🔥 {urgency.text}
                               </span>
-                            ) : !p.esPedidoGrande ? (
-                              <span className="card__tag !text-[9px] md:!text-[10px] !px-1.5 !py-0.5 md:!px-2.5 md:!py-1" style={{ background: '#E8F5E9', color: '#1B5E20', borderColor: '#81C784' }}>
-                                ✨ EN VITRINA
+                            ) : urgency.type === 'pedido' ? (
+                              <span className="card__tag !text-[9px] md:!text-[10px] !px-1.5 !py-0.5 md:!px-2.5 md:!py-1" style={{ background: '#E0F2FE', color: '#0369A1', borderColor: '#7DD3FC' }}>
+                                {urgency.text}
                               </span>
                             ) : (
-                              <span className="card__tag !text-[9px] md:!text-[10px] !px-1.5 !py-0.5 md:!px-2.5 md:!py-1" style={{ background: '#E0F2FE', color: '#0369A1', borderColor: '#7DD3FC' }}>
-                                🎂 A Pedido
+                              <span className="card__tag !text-[9px] md:!text-[10px] !px-1.5 !py-0.5 md:!px-2.5 md:!py-1" style={{ background: '#E8F5E9', color: '#1B5E20', borderColor: '#81C784' }}>
+                                ✨ {urgency.text}
                               </span>
                             )}
                           </div>
+
+                          {discount.hasDiscount && (
+                            <span className="absolute bottom-1.5 left-1.5 md:bottom-3 md:left-3 z-10 text-[9px] md:text-[10px] font-black px-2 py-0.5 rounded-full bg-[#1E3F2B] text-[#DEC07A] shadow-xs pointer-events-none">
+                              Ahorra S/ {discount.savings.toFixed(2)}
+                            </span>
+                          )}
                         </div>
 
                         {/* 2. Cuerpo compacto en móvil, completo en desktop */}
@@ -1061,22 +980,29 @@ export const PublicCartaView = ({ onNavigate }) => {
                             </div>
                           </div>
 
-                          {/* Pie limpio: Precio + botón táctil + Añadir o selector - N + */}
+                          {/* Pie limpio: Precio (+ tachado si hay descuento) + botón táctil + Añadir o selector - N + */}
                           <div className="card__foot pt-2 mt-2 md:pt-3 md:mt-3 border-t border-amber-900/10 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-                            <span className="card__price font-serif text-sm sm:text-base md:text-lg font-black text-[#1C0C04] tracking-tight whitespace-nowrap">
-                              S/ {price.toFixed(2)}
-                            </span>
+                            <div className="flex items-baseline gap-1.5 flex-wrap">
+                              <span className="card__price font-serif text-sm sm:text-base md:text-lg font-black text-[#1C0C04] tracking-tight whitespace-nowrap">
+                                S/ {price.toFixed(2)}
+                              </span>
+                              {discount.hasDiscount && (
+                                <span className="text-[11px] font-semibold text-amber-900/50 line-through whitespace-nowrap">
+                                  S/ {discount.precioAnterior.toFixed(2)}
+                                </span>
+                              )}
+                            </div>
                             <div className="flex items-center justify-end gap-1.5 w-full sm:w-auto">
                               {qtyInCart > 0 && !isAgotado ? (
                                 <div
-                                  className="inline-flex items-center justify-between gap-1 rounded-full bg-emerald-700 text-white px-1 py-0.5 shadow-xs w-full sm:w-auto"
+                                  className="inline-flex items-center justify-between gap-1 rounded-full bg-[#1E3F2B] text-white px-1 py-0.5 shadow-xs w-full sm:w-auto"
                                   onClick={(e) => e.stopPropagation()}
                                 >
                                   <button
                                     type="button"
                                     onClick={() => handleUpdateCartQty(p.id, -1)}
                                     aria-label="Restar unidad"
-                                    className="w-7 h-7 rounded-full hover:bg-emerald-800 flex items-center justify-center font-black text-sm leading-none"
+                                    className="w-7 h-7 rounded-full hover:bg-[#163020] flex items-center justify-center font-black text-sm leading-none"
                                   >
                                     −
                                   </button>
@@ -1087,7 +1013,7 @@ export const PublicCartaView = ({ onNavigate }) => {
                                     type="button"
                                     onClick={() => handleAddToCart(p, 1)}
                                     aria-label="Sumar unidad"
-                                    className="w-7 h-7 rounded-full hover:bg-emerald-800 flex items-center justify-center font-black text-sm leading-none"
+                                    className="w-7 h-7 rounded-full hover:bg-[#163020] flex items-center justify-center font-black text-sm leading-none"
                                   >
                                     +
                                   </button>
@@ -1101,9 +1027,9 @@ export const PublicCartaView = ({ onNavigate }) => {
                                     e.stopPropagation();
                                     handleAddToCart(p);
                                   }} 
-                                  title={isAgotado ? 'Producto agotado' : 'Añadir al carrito'}
+                                  title={isAgotado ? 'Agotado hoy' : 'Añadir al carrito'}
                                 >
-                                  {isAgotado ? 'Agotado' : '+ Añadir'}
+                                  {isAgotado ? 'Agotado hoy' : '+ Añadir'}
                                 </button>
                               )}
                               <span className="card__pedir hidden md:inline text-xs font-semibold text-amber-900/70 hover:text-amber-950 transition-colors">
@@ -1167,9 +1093,21 @@ export const PublicCartaView = ({ onNavigate }) => {
             <div className="pmodal__scroll">
               <div className="pmodal__hd">
                 <h2 className="pmodal__name" id="pModalName">{selectedProductModal.nombre}</h2>
-                <span className="pmodal__price">
-                  S/ {getProductPrice(selectedProductModal, 'BA').toFixed(2)}
-                </span>
+                <div className="text-right">
+                  <span className="pmodal__price block">
+                    S/ {getProductPrice(selectedProductModal, 'BA').toFixed(2)}
+                  </span>
+                  {getProductDiscountInfo(selectedProductModal, 'BA').hasDiscount && (
+                    <div className="flex items-center justify-end gap-1.5 mt-0.5">
+                      <span className="text-xs font-semibold text-amber-900/50 line-through">
+                        S/ {getProductDiscountInfo(selectedProductModal, 'BA').precioAnterior.toFixed(2)}
+                      </span>
+                      <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-[#1E3F2B] text-[#DEC07A]">
+                        Ahorra S/ {getProductDiscountInfo(selectedProductModal, 'BA').savings.toFixed(2)}
+                      </span>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <p className="pmodal__desc">
@@ -1183,13 +1121,13 @@ export const PublicCartaView = ({ onNavigate }) => {
                 </div>
                 <div className="flex items-center justify-between">
                   <span>Disponibilidad en Buenos Aires:</span>
-                  {selectedProductModal.esPedidoGrande ? (
-                    <span className="text-sky-700 font-bold">🎂 A Pedido con 24h de anticipación</span>
-                  ) : getProductStock(selectedProductModal, 'BA') > 0 ? (
-                    <span className="text-emerald-700 font-bold">✨ {getProductStock(selectedProductModal, 'BA')} porciones listas en vitrina</span>
-                  ) : (
-                    <span className="text-rose-700 font-bold">🛑 Agotado hoy en vitrina</span>
-                  )}
+                  {(() => {
+                    const u = getProductUrgencyBadge(selectedProductModal, 'BA');
+                    if (u.type === 'pedido') return <span className="text-sky-700 font-bold">🎂 A Pedido con 24h de anticipación</span>;
+                    if (u.type === 'agotado') return <span className="text-rose-700 font-bold">🛑 Agotado hoy</span>;
+                    if (u.type === 'urgencia') return <span className="text-amber-800 font-bold">🔥 {u.text}</span>;
+                    return <span className="text-emerald-700 font-bold">✨ Recién hecho hoy</span>;
+                  })()}
                 </div>
               </div>
 
@@ -1224,308 +1162,12 @@ export const PublicCartaView = ({ onNavigate }) => {
         </div>
       )}
 
-      {/* ══════════════════════════════════════
-           CARRITO LATERAL (.cart-drawer)
-      ══════════════════════════════════════ */}
-      {isCartOpen && (
-        <div className="cart-drawer" id="cartDrawer" role="dialog" aria-modal="true" aria-label="Carrito de pedido">
-          <div className="cart-drawer__overlay" onClick={() => setIsCartOpen(false)}></div>
-          <div className="cart-drawer__panel">
-            <div className="cart-drawer__hd">
-              <h3 className="cart-drawer__title">Mi carrito</h3>
-              <button 
-                className="cart-drawer__close" 
-                type="button" 
-                onClick={() => setIsCartOpen(false)} 
-                aria-label="Cerrar carrito"
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="18" height="18" aria-hidden="true">
-                  <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-                </svg>
-              </button>
-            </div>
-
-            <div className="cart-drawer__body">
-              {cart.length === 0 ? (
-                <div className="cart-empty" id="cartEmpty" style={{ display: 'flex' }}>
-                  <span className="cart-empty__ico">🛒</span>
-                  <p className="cart-empty__txt">Tu carrito está vacío</p>
-                  <button className="btn btn--outline" type="button" onClick={() => setIsCartOpen(false)}>
-                    Explorar la carta
-                  </button>
-                </div>
-              ) : (
-                <div className="cart-items" id="cartItems">
-                  {cart.map((item, i) => (
-                    <div key={item.id} className="cart-item" style={{ animationDelay: `${Math.min(i * 0.05, 0.3)}s` }}>
-                      <span className="cart-item__emoji">{item.em || '🍰'}</span>
-                      <div className="cart-item__info">
-                        <div className="cart-item__name">{item.nombre}</div>
-                        <div className="cart-item__price">
-                          S/ {item.precioNum.toFixed(2)} × {item.qty} = <strong>S/ {(item.precioNum * item.qty).toFixed(2)}</strong>
-                        </div>
-                      </div>
-                      <div className="cart-item__qty">
-                        <button 
-                          className="cart-item__qty-btn" 
-                          type="button" 
-                          onClick={() => handleUpdateCartQty(item.id, -1)} 
-                          aria-label="Menos"
-                        >
-                          −
-                        </button>
-                        <span className="cart-item__qty-num">{item.qty}</span>
-                        <button 
-                          className="cart-item__qty-btn" 
-                          type="button" 
-                          onClick={() => handleUpdateCartQty(item.id, 1)} 
-                          aria-label="Más"
-                        >
-                          +
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {cart.length > 0 && (
-              <div className="cart-drawer__ft" id="cartFoot" style={{ display: 'flex' }}>
-                <div className="space-y-1.5 text-xs text-[#4A2D19] pb-2 border-b border-amber-900/10">
-                  <div className="flex items-center justify-between">
-                    <span>Subtotal productos</span>
-                    <span className="font-bold">S/ {cartSubtotal.toFixed(2)}</span>
-                  </div>
-                  <div className="flex items-center justify-between text-amber-900/80">
-                    <span>Empaque / Taper ({cartCount} unid. × S/ 1.00)</span>
-                    <span className="font-bold">S/ {empaqueTotal.toFixed(2)}</span>
-                  </div>
-                </div>
-                <div className="cart-total-row">
-                  <span>Total a Pagar</span>
-                  <strong id="cartTotal">S/ {cartTotal.toFixed(2)}</strong>
-                </div>
-                <button 
-                  className="w-full py-3.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-sm shadow-md transition-all active:scale-95 flex items-center justify-center gap-2" 
-                  id="btnGoCheckout" 
-                  type="button" 
-                  onClick={() => {
-                    setIsCartOpen(false);
-                    setIsCheckoutOpen(true);
-                  }}
-                >
-                  Continuar Pedido →
-                </button>
-                <button 
-                  className="cart-clear-btn" 
-                  type="button" 
-                  onClick={handleClearCart}
-                >
-                  Vaciar carrito
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ══════════════════════════════════════
-           BARRA FLOTANTE INFERIOR DE CARRITO (.cart-float-bar)
-      ══════════════════════════════════════ */}
-      {cartCount > 0 && !isCartOpen && !isCheckoutOpen && (
-        <aside 
-          className="cart-float-bar" 
-          id="cartFloatBar" 
-          onClick={() => setIsCartOpen(true)} 
-          aria-label="Abrir resumen del carrito"
-          style={{ display: 'flex' }}
-        >
-          <div className="cart-float-bar__left">
-            <span className="cart-float-bar__badge" id="floatBadge">{cartCount}</span>
-            <div className="cart-float-bar__info">
-              <span className="cart-float-bar__title">Mi Carrito</span>
-              <span className="cart-float-bar__total" id="floatTotal">S/ {cartTotal.toFixed(2)}</span>
-            </div>
-          </div>
-          <button className="cart-float-bar__cta" type="button">
-            <span>Continuar Pedido</span>
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <polyline points="9 18 15 12 9 6"/>
-            </svg>
-          </button>
-        </aside>
-      )}
-
-      {/* ══════════════════════════════════════
-           MODAL DE CHECKOUT E-COMMERCE (.checkout-modal)
-      ══════════════════════════════════════ */}
-      {isCheckoutOpen && (
-        <div className="checkout-modal" id="checkoutModal" role="dialog" aria-modal="true" aria-labelledby="chkTitle">
-          <div className="checkout-modal__overlay" onClick={() => setIsCheckoutOpen(false)}></div>
-          <div className="checkout-modal__panel">
-            <div className="checkout-modal__header">
-              <div className="checkout-modal__icon">🧁</div>
-              <div style={{ flex: 1 }}>
-                <h3 className="checkout-modal__title" id="chkTitle">Confirmar Pedido Web</h3>
-                <p className="checkout-modal__sub">Dolciangel • Sede Buenos Aires (Nuevo Chimbote)</p>
-              </div>
-              <button 
-                className="checkout-modal__close" 
-                type="button" 
-                onClick={() => setIsCheckoutOpen(false)} 
-                aria-label="Cerrar modal"
-              >
-                ✕
-              </button>
-            </div>
-
-            <form onSubmit={handleCheckoutSubmit} className="checkout-modal__body">
-              {/* 1. Datos del Cliente */}
-              <div className="chk-field">
-                <label htmlFor="chkNombre" className="chk-label">Nombre y Apellido <span className="chk-req text-rose-600">*</span></label>
-                <input 
-                  type="text" 
-                  id="chkNombre" 
-                  value={chkNombre}
-                  onChange={(e) => setChkNombre(e.target.value)}
-                  className="chk-input" 
-                  required 
-                  placeholder="Ej. Ana García" 
-                  autoComplete="name" 
-                />
-              </div>
-
-              <div className="chk-field">
-                <label htmlFor="chkTelefono" className="chk-label">Teléfono / WhatsApp (9 dígitos) <span className="chk-req text-rose-600">*</span></label>
-                <input 
-                  type="tel" 
-                  id="chkTelefono" 
-                  value={chkTelefono}
-                  onChange={(e) => setChkTelefono(e.target.value)}
-                  className="chk-input" 
-                  required 
-                  pattern="[0-9]{9}" 
-                  maxLength={9} 
-                  placeholder="9XXXXXXXX" 
-                  autoComplete="tel" 
-                />
-                <small className="chk-hint text-xs text-amber-900/60 mt-1">
-                  Te contactaremos para validar tu pedido y verificar la captura Yape.
-                </small>
-              </div>
-
-              {/* 2. Tipo de Entrega */}
-              <div className="chk-field">
-                <label className="chk-label">Modalidad de Entrega <span className="chk-req text-rose-600">*</span></label>
-                <div className="chk-delivery-toggle">
-                  <button 
-                    type="button" 
-                    id="btnTipoDelivery" 
-                    className={`chk-toggle-btn ${chkTipoEntrega === 'DELIVERY' ? 'is-active' : ''}`} 
-                    onClick={() => setChkTipoEntrega('DELIVERY')}
-                  >
-                    🛵 Delivery
-                  </button>
-                  <button 
-                    type="button" 
-                    id="btnTipoRecojo" 
-                    className={`chk-toggle-btn ${chkTipoEntrega === 'RECOJO' ? 'is-active' : ''}`} 
-                    onClick={() => setChkTipoEntrega('RECOJO')}
-                  >
-                    🏪 Recojo en Tienda
-                  </button>
-                </div>
-              </div>
-
-              {/* 3. Dirección de Delivery (condicional) */}
-              {chkTipoEntrega === 'DELIVERY' ? (
-                <div className="chk-field" id="chkDireccionWrap">
-                  <label htmlFor="chkDireccion" className="chk-label">Dirección exacta y referencia <span className="chk-req text-rose-600">*</span></label>
-                  <textarea 
-                    id="chkDireccion" 
-                    value={chkDireccion}
-                    onChange={(e) => setChkDireccion(e.target.value)}
-                    className="chk-textarea" 
-                    rows="2" 
-                    required={chkTipoEntrega === 'DELIVERY'}
-                    placeholder="Urbanización, calle, número/lote y punto de referencia"
-                  ></textarea>
-                </div>
-              ) : (
-                <div className="chk-recojo-box" id="chkRecojoBox" style={{ display: 'flex' }}>
-                  <span className="chk-recojo-icon">📍</span>
-                  <div>
-                    <strong>Sede Buenos Aires:</strong>
-                    <p>Av. Pacífico Mz. B Lt. 12, Nuevo Chimbote. Tu pedido estará preparado listo para recoger.</p>
-                  </div>
-                </div>
-              )}
-
-              {/* 4. Notas adicionales */}
-              <div className="chk-field">
-                <label htmlFor="chkNotas" className="chk-label">Notas o dedicatoria especial (opcional)</label>
-                <input 
-                  type="text" 
-                  id="chkNotas" 
-                  value={chkNotas}
-                  onChange={(e) => setChkNotas(e.target.value)}
-                  className="chk-input" 
-                  placeholder="Ej. Velita, dedicatoria, servilletas extra..." 
-                />
-              </div>
-
-              {/* 5. Resumen del Pedido */}
-              <div className="chk-summary">
-                <h4 className="chk-summary__title">Resumen de tu compra</h4>
-                <div className="chk-summary__items" id="chkSummaryItems">
-                  {cart.map(item => (
-                    <div key={item.id} className="flex justify-between items-center text-xs py-1 border-b border-amber-900/5">
-                      <span>{item.qty}x {item.nombre}</span>
-                      <strong>S/ {(item.precioNum * item.qty).toFixed(2)}</strong>
-                    </div>
-                  ))}
-                </div>
-                <div className="space-y-1 pt-2 mt-1 border-t border-amber-900/10 text-xs text-[#4A2D19]">
-                  <div className="flex justify-between items-center">
-                    <span>Subtotal productos:</span>
-                    <strong>S/ {cartSubtotal.toFixed(2)}</strong>
-                  </div>
-                  <div className="flex justify-between items-center text-amber-900/80">
-                    <span>Empaque / Taper ({cartCount} unid. × S/ 1.00):</span>
-                    <strong>S/ {empaqueTotal.toFixed(2)}</strong>
-                  </div>
-                </div>
-                <div className="chk-summary__total-row">
-                  <span>Total a Pagar:</span>
-                  <strong id="chkSummaryTotal">S/ {cartTotal.toFixed(2)}</strong>
-                </div>
-              </div>
-
-              <div className="chk-yape-notice">
-                ⚡ <span>Al confirmar, serás derivado a nuestro <strong>WhatsApp oficial ({resolveWhatsAppNumber(webConfig.telefonoWhatsapp)})</strong> para coordinar el comprobante de Yape/Plin.</span>
-              </div>
-
-              <div className="flex items-stretch gap-2.5 pt-2">
-                <button 
-                  type="button" 
-                  className="px-4 py-3 rounded-xl border border-amber-900/20 bg-white hover:bg-amber-50 text-[#2C1810] font-bold text-xs sm:text-sm transition-all shrink-0" 
-                  onClick={() => setIsCheckoutOpen(false)}
-                >
-                  Volver
-                </button>
-                <button 
-                  type="submit" 
-                  className="flex-1 min-w-0 px-4 py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-extrabold text-xs sm:text-sm shadow-md transition-all active:scale-95 text-center leading-tight" 
-                  disabled={isSubmittingOrder}
-                >
-                  {isSubmittingOrder ? 'Registrando...' : 'Confirmar Pedido vía WhatsApp 🚀'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {/* Carrito Compartido + Sticky Cart Móvil + Upsell + Checkout WhatsApp */}
+      <PublicCartOverlay
+        productos={productos}
+        telefonoWhatsapp={webConfig.telefonoWhatsapp}
+        onNotify={showToast}
+      />
 
       {/* ══════════════════════════════════════
            FOOTER BOUTIQUE & CUMPLIMIENTO LEGAL PERÚ (INDECOPI & LEY 29733)

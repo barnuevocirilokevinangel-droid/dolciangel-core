@@ -1,4 +1,5 @@
 export const CATEGORIAS = [
+  { id: 'combos', label: 'Combos', icon: '✨', order: 0 },
   { id: 'tortas', label: 'Tortas', icon: '🎂', order: 1 },
   { id: 'cheesecakes', label: 'Cheesecakes', icon: '🍰', order: 2 },
   { id: 'pies', label: 'Pies', icon: '🥧', order: 3 },

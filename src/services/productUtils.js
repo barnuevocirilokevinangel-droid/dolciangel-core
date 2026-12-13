@@ -208,3 +208,45 @@ export function sortProductsForCarta(productos = []) {
     return String(a?.nombre || '').localeCompare(String(b?.nombre || ''), 'es', { sensitivity: 'base' });
   });
 }
+
+/**
+ * Devuelve el badge de urgencia real de stock para la web pública (Landing y Carta):
+ * - 1..5: "¡Última porción!" / "¡Últimas N porciones!" (terracota/dorado)
+ * - >5: "Recién hecho hoy" (verde sutil, sin número)
+ * - <=0: "Agotado hoy"
+ */
+export function getProductUrgencyBadge(product, sede = 'BA') {
+  if (!product) {
+    return { type: 'agotado', text: 'Agotado hoy', isAgotado: true };
+  }
+  if (product.esPedidoGrande) {
+    return { type: 'pedido', text: '🎂 A Pedido', isAgotado: false };
+  }
+  const stock = getProductStock(product, sede);
+  if (stock <= 0) {
+    return { type: 'agotado', text: 'Agotado hoy', isAgotado: true };
+  }
+  if (stock === 1) {
+    return { type: 'urgencia', text: '¡Última porción!', isAgotado: false };
+  }
+  if (stock <= 5) {
+    return { type: 'urgencia', text: `¡Últimas ${stock} porciones!`, isAgotado: false };
+  }
+  return { type: 'fresco', text: 'Recién hecho hoy', isAgotado: false };
+}
+
+/**
+ * Calcula si un producto tiene descuento real (precioAnterior > precio actual).
+ */
+export function getProductDiscountInfo(product, sede = 'BA') {
+  const price = getProductPrice(product, sede);
+  const rawPrev = Number(product?.precioAnterior || 0);
+  if (Number.isFinite(rawPrev) && rawPrev > price && price > 0) {
+    return {
+      hasDiscount: true,
+      precioAnterior: Number(rawPrev.toFixed(2)),
+      savings: Number((rawPrev - price).toFixed(2))
+    };
+  }
+  return { hasDiscount: false, precioAnterior: 0, savings: 0 };
+}

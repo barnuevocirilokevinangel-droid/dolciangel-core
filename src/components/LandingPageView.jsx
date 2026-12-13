@@ -1,7 +1,9 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { db, collections, doc, getDoc, setDoc, onSnapshot, serverTimestamp } from '../services/firebase';
-import { getProductPrice, sortProductsForCarta } from '../services/productUtils';
+import { getProductPrice, sortProductsForCarta, getProductUrgencyBadge, getProductDiscountInfo } from '../services/productUtils';
 import { WHATSAPP_NUMBER, WHATSAPP_DISPLAY, resolveWhatsAppNumber, buildWhatsAppUrl } from '../services/whatsapp';
+import { usePublicCart } from '../context/PublicCartContext';
+import { PublicCartOverlay } from './PublicCartOverlay';
 import { LegalModals } from './LegalModals';
 import { 
   Sparkles, 
@@ -30,6 +32,15 @@ const DEFAULT_CONFIG = {
 
 export const LandingPageView = ({ onNavigate }) => {
   const [webConfig, setWebConfig] = useState(DEFAULT_CONFIG);
+  const { cartCount, cartQtyById, addToCart, updateCartQty } = usePublicCart();
+  const [toast, setToast] = useState(null);
+  const toastTimerRef = useRef(null);
+
+  const showToast = (message, type = 'info') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ message, type });
+    toastTimerRef.current = setTimeout(() => setToast(null), 2800);
+  };
 
   // Estados de Modales Legales
   const [isLibroOpen, setIsLibroOpen] = useState(false);
@@ -92,12 +103,12 @@ export const LandingPageView = ({ onNavigate }) => {
     return valid ? valid.trim() : null;
   };
 
-  // Los 3 primeros productos visibles (visiblePOS !== false) ordenados por ordenCarta que tengan foto real
+  // Los 4 primeros productos visibles (visiblePOS !== false) ordenados por ordenCarta que tengan foto real
   const featuredProducts = useMemo(() => {
     const elegibles = productos.filter(
       (p) => p && p.visiblePOS !== false && Boolean(getRealProductImage(p))
     );
-    return sortProductsForCarta(elegibles).slice(0, 3);
+    return sortProductsForCarta(elegibles).slice(0, 4);
   }, [productos]);
 
   const handleOpenWhatsApp = () => {
@@ -360,49 +371,119 @@ export const LandingPageView = ({ onNavigate }) => {
             <p className="section-sub">Los postres más queridos de la familia Dolciangel</p>
           </div>
 
-          <div className="feat-grid" id="featuredGrid">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5" id="featuredGrid">
             {!productosLoaded ? (
-              [1, 2, 3].map((n) => (
+              [1, 2, 3, 4].map((n) => (
                 <div key={n} className="feat-card animate-pulse">
-                  <div className="feat-card__img bg-amber-100/60" />
+                  <div className="feat-card__img aspect-square bg-amber-100/60" />
                   <div className="feat-card__body space-y-2">
-                    <div className="h-5 w-2/3 bg-amber-100 rounded-lg" />
+                    <div className="h-4 w-2/3 bg-amber-100 rounded-lg" />
                     <div className="h-3 w-full bg-amber-50 rounded-lg" />
-                    <div className="h-4 w-1/3 bg-amber-100 rounded-lg mt-4" />
+                    <div className="h-8 w-full bg-amber-100 rounded-xl mt-3" />
                   </div>
                 </div>
               ))
             ) : featuredProducts.length > 0 ? (
-              featuredProducts.map((prod, idx) => {
+              featuredProducts.map((prod) => {
                 const imgUrl = getRealProductImage(prod);
                 const price = getProductPrice(prod, 'BA');
-                const badges = ['Popular', 'Favorita', 'Especial'];
+                const urgency = getProductUrgencyBadge(prod, 'BA');
+                const discount = getProductDiscountInfo(prod, 'BA');
+                const qtyInCart = cartQtyById[String(prod.id)] || 0;
 
                 return (
                   <div
                     key={prod.id}
-                    className="feat-card group reveal-item cursor-pointer"
-                    onClick={() => onNavigate && onNavigate('carta')}
+                    className={`feat-card group reveal-item flex flex-col justify-between bg-white rounded-2xl border border-amber-900/15 overflow-hidden shadow-xs hover:shadow-lg transition-all ${
+                      urgency.isAgotado ? 'opacity-75' : ''
+                    }`}
                   >
-                    <div className="feat-card__img relative overflow-hidden bg-[#FDFBF7]">
+                    <div
+                      className="relative aspect-square w-full overflow-hidden bg-[#FDFBF7] cursor-pointer"
+                      onClick={() => onNavigate && onNavigate('carta')}
+                    >
                       <img
                         src={imgUrl}
                         alt={prod.nombre}
                         loading="lazy"
                         className="object-cover w-full h-full transition-transform duration-500 group-hover:scale-105"
                       />
-                      <span className="feat-card__badge badge-popular">
-                        {badges[idx] || 'Favorito'}
+                      <span
+                        className={`absolute top-2 left-2 text-[9px] sm:text-[10px] font-extrabold px-2 py-0.5 rounded-full border shadow-xs ${
+                          urgency.type === 'agotado'
+                            ? 'bg-rose-100 text-rose-800 border-rose-300'
+                            : urgency.type === 'urgencia'
+                            ? 'bg-amber-100 text-amber-950 border-amber-400'
+                            : urgency.type === 'pedido'
+                            ? 'bg-sky-100 text-sky-900 border-sky-300'
+                            : 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                        }`}
+                      >
+                        {urgency.text}
                       </span>
+                      {discount.hasDiscount && (
+                        <span className="absolute bottom-2 left-2 text-[9px] sm:text-[10px] font-black px-2 py-0.5 rounded-full bg-[#1E3F2B] text-[#DEC07A] shadow-xs">
+                          Ahorra S/ {discount.savings.toFixed(2)}
+                        </span>
+                      )}
                     </div>
-                    <div className="feat-card__body">
-                      <div className="feat-card__name">{prod.nombre}</div>
-                      <div className="feat-card__desc line-clamp-2">
-                        {prod.descripcion || 'Horneado artesanalmente cada día con ingredientes seleccionados.'}
+
+                    <div className="p-2.5 sm:p-4 flex-1 flex flex-col justify-between gap-2">
+                      <div>
+                        <div className="font-serif font-bold text-sm sm:text-base text-[#1C0C04] leading-snug line-clamp-2">
+                          {prod.nombre}
+                        </div>
+                        <div className="hidden sm:block text-xs text-[#5B3920]/75 line-clamp-2 mt-1">
+                          {prod.descripcion || 'Horneado artesanalmente cada día con ingredientes seleccionados.'}
+                        </div>
                       </div>
-                      <div className="feat-card__foot">
-                        <span className="feat-card__price">S/ {price.toFixed(2)}</span>
-                        <span className="feat-card__wa">Ver en carta →</span>
+
+                      <div className="pt-2 border-t border-amber-900/10 space-y-2">
+                        <div className="flex items-baseline gap-1.5 flex-wrap">
+                          <span className="font-serif font-black text-base sm:text-lg text-[#1C0C04]">
+                            S/ {price.toFixed(2)}
+                          </span>
+                          {discount.hasDiscount && (
+                            <span className="text-xs font-semibold text-amber-900/50 line-through">
+                              S/ {discount.precioAnterior.toFixed(2)}
+                            </span>
+                          )}
+                        </div>
+
+                        {qtyInCart > 0 && !urgency.isAgotado ? (
+                          <div className="flex items-center justify-between gap-1 rounded-xl bg-[#1E3F2B] text-[#FFFDF8] p-1 shadow-xs">
+                            <button
+                              type="button"
+                              onClick={() => updateCartQty(prod.id, -1, productos, showToast)}
+                              aria-label="Restar unidad"
+                              className="w-8 h-8 rounded-lg hover:bg-[#163020] flex items-center justify-center font-black text-base"
+                            >
+                              −
+                            </button>
+                            <span className="text-xs font-extrabold">{qtyInCart} en pedido</span>
+                            <button
+                              type="button"
+                              onClick={() => addToCart(prod, 1, showToast)}
+                              aria-label="Sumar unidad"
+                              className="w-8 h-8 rounded-lg hover:bg-[#163020] flex items-center justify-center font-black text-base"
+                            >
+                              +
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={urgency.isAgotado}
+                            onClick={() => addToCart(prod, 1, showToast)}
+                            className={`w-full py-2 px-3 rounded-xl font-extrabold text-xs transition-all active:scale-95 ${
+                              urgency.isAgotado
+                                ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                                : 'bg-[#1E3F2B] hover:bg-[#163020] text-[#FFFDF8] shadow-xs'
+                            }`}
+                          >
+                            {urgency.isAgotado ? 'Agotado hoy' : '+ Añadir al pedido'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -415,9 +496,10 @@ export const LandingPageView = ({ onNavigate }) => {
             )}
           </div>
 
-          <div className="featured__more reveal-item text-center mt-8">
+          <div className="featured__more reveal-item text-center mt-6">
             <button 
-              className="btn btn--outline" 
+              type="button"
+              className="text-xs sm:text-sm font-bold text-[#1E3F2B] hover:text-[#8A6018] underline underline-offset-4 transition-colors" 
               onClick={() => onNavigate && onNavigate('carta')}
             >
               Ver carta completa →
@@ -690,9 +772,10 @@ export const LandingPageView = ({ onNavigate }) => {
         </div>
       </footer>
 
-      {/* FAB WhatsApp Flotante */}
+      {/* FAB WhatsApp Flotante (oculto en móvil cuando hay Sticky Cart o en < md para evitar solapes) */}
       <button 
-        className="fab" 
+        type="button"
+        className={`fab !hidden md:!flex ${cartCount > 0 ? '!bottom-24' : ''}`} 
         id="fabWa" 
         onClick={handleOpenWhatsApp} 
         aria-label="Pedir por WhatsApp"
@@ -702,6 +785,28 @@ export const LandingPageView = ({ onNavigate }) => {
         </svg>
         <span className="fab__ring"></span>
       </button>
+
+      {/* Carrito Compartido + Sticky Cart Móvil + Upsell + Checkout WhatsApp */}
+      <PublicCartOverlay
+        productos={productos}
+        telefonoWhatsapp={webConfig.telefonoWhatsapp}
+        onNotify={showToast}
+      />
+
+      {/* Toast ligero de confirmación */}
+      {toast && (
+        <div
+          className={`fixed top-4 right-4 z-50 px-4 py-2.5 rounded-2xl shadow-xl text-xs font-extrabold border animate-fadeIn ${
+            toast.type === 'error'
+              ? 'bg-rose-600 text-white border-rose-500'
+              : toast.type === 'warning'
+              ? 'bg-amber-100 text-amber-950 border-amber-300'
+              : 'bg-[#1E3F2B] text-[#FFFDF8] border-[#DEC07A]/40'
+          }`}
+        >
+          {toast.message}
+        </div>
+      )}
 
       {/* Modales Legales Reutilizables */}
       <LegalModals
