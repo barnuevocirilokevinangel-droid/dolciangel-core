@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { db, doc, onSnapshot } from '../services/firebase';
+import React, { useState, useEffect, useMemo } from 'react';
+import { db, collections, doc, getDoc, setDoc, onSnapshot, serverTimestamp } from '../services/firebase';
+import { getProductPrice, sortProductsForCarta } from '../services/productUtils';
 import { WHATSAPP_NUMBER, WHATSAPP_DISPLAY, resolveWhatsAppNumber, buildWhatsAppUrl } from '../services/whatsapp';
 import { LegalModals } from './LegalModals';
 import { 
@@ -35,10 +36,18 @@ export const LandingPageView = ({ onNavigate }) => {
   const [isTerminosOpen, setIsTerminosOpen] = useState(false);
   const [isPrivacidadOpen, setIsPrivacidadOpen] = useState(false);
 
+  // Productos reales desde Firestore para "Nuestros Favoritos"
+  const [productos, setProductos] = useState([]);
+  const [productosLoaded, setProductosLoaded] = useState(false);
+
   // Club Dolciangel Form
   const [clubName, setClubName] = useState('');
   const [clubPhone, setClubPhone] = useState('');
   const [clubJoined, setClubJoined] = useState(false);
+  const [clubSubmitting, setClubSubmitting] = useState(false);
+  const [clubError, setClubError] = useState('');
+  const [clubWaUrl, setClubWaUrl] = useState('');
+  const [clubAlreadyMember, setClubAlreadyMember] = useState(false);
 
   // 1. Suscripción en tiempo real a 'configuracion/web_publica'
   useEffect(() => {
@@ -61,15 +70,115 @@ export const LandingPageView = ({ onNavigate }) => {
     return () => unsub();
   }, []);
 
+  // 2. Suscripción en tiempo real a 'productos' para mostrar favoritos con fotos reales
+  useEffect(() => {
+    const unsubProds = onSnapshot(collections.productos, (snapshot) => {
+      const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+      setProductos(list);
+      setProductosLoaded(true);
+    }, (err) => {
+      console.warn('Aviso leyendo productos en Landing:', err);
+      setProductosLoaded(true);
+    });
+
+    return () => unsubProds();
+  }, []);
+
+  const getRealProductImage = (p) => {
+    const candidates = [p?.imagen, p?.foto, p?.foto_url, p?.image, p?.imagenUrl, p?.imagen_url, p?.url, p?.img];
+    const valid = candidates.find(
+      (c) => typeof c === 'string' && c.trim().length > 8 && /^https?:\/\//i.test(c.trim())
+    );
+    return valid ? valid.trim() : null;
+  };
+
+  // Los 3 primeros productos visibles (visiblePOS !== false) ordenados por ordenCarta que tengan foto real
+  const featuredProducts = useMemo(() => {
+    const elegibles = productos.filter(
+      (p) => p && p.visiblePOS !== false && Boolean(getRealProductImage(p))
+    );
+    return sortProductsForCarta(elegibles).slice(0, 3);
+  }, [productos]);
+
   const handleOpenWhatsApp = () => {
     const msg = '¡Hola Dolciangel! 🧁 Deseo consultar por disponibilidad de postres y pedidos.';
     window.open(buildWhatsAppUrl(msg, webConfig.telefonoWhatsapp), '_blank');
   };
 
-  const handleClubSubmit = (e) => {
+  const handleClubSubmit = async (e) => {
     e.preventDefault();
-    if (!clubName.trim() || !clubPhone.trim()) return;
-    setClubJoined(true);
+    const cleanName = clubName.trim();
+    const rawDigits = clubPhone.replace(/\D/g, '');
+    const phoneId = rawDigits.length >= 9 ? rawDigits.slice(-9) : rawDigits;
+
+    if (!cleanName) {
+      setClubError('Por favor ingresa tu nombre completo.');
+      return;
+    }
+    if (phoneId.length !== 9) {
+      setClubError('Ingresa un número de celular válido de 9 dígitos.');
+      return;
+    }
+
+    setClubError('');
+    setClubSubmitting(true);
+    setClubAlreadyMember(false);
+
+    try {
+      const cliRef = doc(db, 'clientes_fidelidad', phoneId);
+      const existingSnap = await getDoc(cliRef);
+      const nowIso = new Date().toISOString();
+
+      if (!existingSnap.exists()) {
+        await setDoc(cliRef, {
+          id: phoneId,
+          telefono: phoneId,
+          nombre: cleanName,
+          nivel: 'CLASICA',
+          sellos: 0,
+          totalVisitas: 0,
+          premiosCanjeados: 0,
+          totalGastado: 0,
+          fechaRegistro: nowIso,
+          sedeRegistro: 'Web / Club Dolciangel',
+          origen: 'CLUB_WEB',
+          historial: [],
+          premiosRecibidos: [],
+          updatedAt: serverTimestamp()
+        });
+
+        const logId = `HF-CLUB-${phoneId}-${Date.now()}`;
+        await setDoc(doc(db, 'historial_fidelidad', logId), {
+          id: logId,
+          clienteId: phoneId,
+          clienteNombre: cleanName,
+          clienteTelefono: phoneId,
+          accion: 'REGISTRO_CLIENTE',
+          detalle: 'Registro desde formulario web "Únete a la familia" (Club Dolciangel)',
+          sellosAntes: 0,
+          sellosDespues: 0,
+          nivelAntes: 'CLASICA',
+          nivelDespues: 'CLASICA',
+          sede: 'BA',
+          sedeNombre: 'Web / Club Dolciangel',
+          operadorNombre: 'Registro Web',
+          operadorRol: 'Cliente Web',
+          fecha: nowIso,
+          timestamp: serverTimestamp()
+        }).catch(() => {});
+      } else {
+        setClubAlreadyMember(true);
+      }
+    } catch (err) {
+      console.warn('Aviso al guardar miembro del Club en Firestore:', err);
+    } finally {
+      const waText = `¡Hola Dolciangel! Soy ${cleanName}, mi número es ${clubPhone.trim()} y me acabo de unir al Club Dolciangel.`;
+      const waUrl = buildWhatsAppUrl(waText, webConfig.telefonoWhatsapp);
+      setClubWaUrl(waUrl);
+      setClubJoined(true);
+      setClubSubmitting(false);
+      window.open(waUrl, '_blank', 'noopener,noreferrer');
+    }
   };
 
   const scrollToSection = (id) => {
@@ -218,7 +327,7 @@ export const LandingPageView = ({ onNavigate }) => {
       </section>
 
       {/* 4. HISTORIA Y MOMENTOS (1:1 de dolciangel-carta-web) */}
-      <section className="momentos" id="historia" aria-label="Momentos Dolciangel">
+      <section className="momentos scroll-mt-24" id="historia" aria-label="Momentos Dolciangel">
         <div className="container">
           <div className="momentos__hd reveal-item">
             <span className="momentos__eyebrow">✦ Momentos Dolciangel</span>
@@ -243,8 +352,8 @@ export const LandingPageView = ({ onNavigate }) => {
         </div>
       </section>
 
-      {/* 5. FAVORITOS DESTACADOS */}
-      <section className="featured" id="destacados">
+      {/* 5. FAVORITOS DESTACADOS (PRODUCTOS Y FOTOS REALES DESDE FIRESTORE) */}
+      <section className="featured scroll-mt-24" id="destacados">
         <div className="container">
           <div className="featured__hd reveal-item">
             <h2 className="section-title">Nuestros favoritos</h2>
@@ -252,59 +361,58 @@ export const LandingPageView = ({ onNavigate }) => {
           </div>
 
           <div className="feat-grid" id="featuredGrid">
-            {/* Card 1: Cheesecake Maracuyá */}
-            <div className="feat-card reveal-item" onClick={() => onNavigate && onNavigate('carta')}>
-              <div className="feat-card__img">
-                <div className="feat-card__bg" style={{ background: 'linear-gradient(135deg, #4A2010 0%, #8B4513 50%, #3A180A 100%)' }}></div>
-                <div className="feat-card__fade"></div>
-                <span className="feat-card__emoji">🌸</span>
-                <span className="feat-card__badge badge-popular">Popular</span>
-              </div>
-              <div className="feat-card__body">
-                <div className="feat-card__name">Cheesecake Maracuyá</div>
-                <div className="feat-card__desc">Base crujiente de galleta, relleno cremoso de queso y coulis de maracuyá fresco.</div>
-                <div className="feat-card__foot">
-                  <span className="feat-card__price">S/ 9.00</span>
-                  <span className="feat-card__wa">Ver en carta →</span>
+            {!productosLoaded ? (
+              [1, 2, 3].map((n) => (
+                <div key={n} className="feat-card animate-pulse">
+                  <div className="feat-card__img bg-amber-100/60" />
+                  <div className="feat-card__body space-y-2">
+                    <div className="h-5 w-2/3 bg-amber-100 rounded-lg" />
+                    <div className="h-3 w-full bg-amber-50 rounded-lg" />
+                    <div className="h-4 w-1/3 bg-amber-100 rounded-lg mt-4" />
+                  </div>
                 </div>
-              </div>
-            </div>
+              ))
+            ) : featuredProducts.length > 0 ? (
+              featuredProducts.map((prod, idx) => {
+                const imgUrl = getRealProductImage(prod);
+                const price = getProductPrice(prod, 'BA');
+                const badges = ['Popular', 'Favorita', 'Especial'];
 
-            {/* Card 2: Torta de Chocolate */}
-            <div className="feat-card reveal-item" onClick={() => onNavigate && onNavigate('carta')}>
-              <div className="feat-card__img">
-                <div className="feat-card__bg" style={{ background: 'linear-gradient(135deg, #3A1A08 0%, #6A2C12 50%, #2C1208 100%)' }}></div>
-                <div className="feat-card__fade"></div>
-                <span className="feat-card__emoji">🎂</span>
-                <span className="feat-card__badge badge-popular">Favorita</span>
+                return (
+                  <div
+                    key={prod.id}
+                    className="feat-card group reveal-item cursor-pointer"
+                    onClick={() => onNavigate && onNavigate('carta')}
+                  >
+                    <div className="feat-card__img relative overflow-hidden bg-[#FDFBF7]">
+                      <img
+                        src={imgUrl}
+                        alt={prod.nombre}
+                        loading="lazy"
+                        className="object-cover w-full h-full transition-transform duration-500 group-hover:scale-105"
+                      />
+                      <span className="feat-card__badge badge-popular">
+                        {badges[idx] || 'Favorito'}
+                      </span>
+                    </div>
+                    <div className="feat-card__body">
+                      <div className="feat-card__name">{prod.nombre}</div>
+                      <div className="feat-card__desc line-clamp-2">
+                        {prod.descripcion || 'Horneado artesanalmente cada día con ingredientes seleccionados.'}
+                      </div>
+                      <div className="feat-card__foot">
+                        <span className="feat-card__price">S/ {price.toFixed(2)}</span>
+                        <span className="feat-card__wa">Ver en carta →</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            ) : (
+              <div className="col-span-full text-center py-8 text-sm text-amber-900/70">
+                Explora nuestra carta completa para descubrir los postres disponibles hoy.
               </div>
-              <div className="feat-card__body">
-                <div className="feat-card__name">Torta Suprema Chocolate</div>
-                <div className="feat-card__desc">Bizcocho húmedo de cacao puro bañado en abundante fudge artesanal hecho en casa.</div>
-                <div className="feat-card__foot">
-                  <span className="feat-card__price">S/ 8.50</span>
-                  <span className="feat-card__wa">Ver en carta →</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Card 3: Red Velvet */}
-            <div className="feat-card reveal-item" onClick={() => onNavigate && onNavigate('carta')}>
-              <div className="feat-card__img">
-                <div className="feat-card__bg" style={{ background: 'linear-gradient(135deg, #4A1020 0%, #8B2040 50%, #2C0810 100%)' }}></div>
-                <div className="feat-card__fade"></div>
-                <span className="feat-card__emoji">🍓</span>
-                <span className="feat-card__badge badge-popular">Especial</span>
-              </div>
-              <div className="feat-card__body">
-                <div className="feat-card__name">Red Velvet Artesanal</div>
-                <div className="feat-card__desc">Suave bizcocho terciopelo rojo relleno y cubierto con frosting artesanal de queso crema.</div>
-                <div className="feat-card__foot">
-                  <span className="feat-card__price">S/ 8.50</span>
-                  <span className="feat-card__wa">Ver en carta →</span>
-                </div>
-              </div>
-            </div>
+            )}
           </div>
 
           <div className="featured__more reveal-item text-center mt-8">
@@ -319,7 +427,7 @@ export const LandingPageView = ({ onNavigate }) => {
       </section>
 
       {/* 6. CLUB DOLCIANGEL (1:1 de dolciangel-carta-web) */}
-      <section className="loyalty" id="fidelidad">
+      <section className="loyalty scroll-mt-24" id="fidelidad">
         <div className="container">
           <div className="loyalty__inner">
             <div className="loyalty__copy reveal-item">
@@ -336,10 +444,28 @@ export const LandingPageView = ({ onNavigate }) => {
 
             <div className="loyalty__form-wrap reveal-item">
               {clubJoined ? (
-                <div className="loyalty-success p-6 text-center space-y-2">
-                  <span className="text-4xl">🎉</span>
-                  <h3 className="font-serif font-bold text-lg text-slate-900">¡Ya eres parte del club, {clubName}!</h3>
-                  <p className="text-xs text-slate-500">Te avisaremos de las mejores promociones y novedades vía WhatsApp.</p>
+                <div className="loyalty-success p-6 text-center space-y-3">
+                  <span className="text-4xl block">🎉</span>
+                  <h3 className="font-serif font-bold text-lg text-slate-900">
+                    {clubAlreadyMember
+                      ? `¡Qué alegría verte de nuevo, ${clubName}!`
+                      : `¡Ya eres parte del club, ${clubName}!`}
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    {clubAlreadyMember
+                      ? 'Tu número ya estaba registrado en nuestro Club Dolciangel. Abrimos WhatsApp para saludarte.'
+                      : 'Registramos tus datos en el Club Dolciangel y abrimos WhatsApp para darte la bienvenida.'}
+                  </p>
+                  {clubWaUrl && (
+                    <a
+                      href={clubWaUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm transition-all"
+                    >
+                      Abrir mensaje en WhatsApp →
+                    </a>
+                  )}
                 </div>
               ) : (
                 <form className="loyalty-form" onSubmit={handleClubSubmit}>
@@ -361,14 +487,22 @@ export const LandingPageView = ({ onNavigate }) => {
                       className="form-input" 
                       id="flPhone" 
                       type="tel" 
+                      inputMode="numeric"
                       placeholder={WHATSAPP_DISPLAY} 
                       required 
                       value={clubPhone}
                       onChange={(e) => setClubPhone(e.target.value)}
                     />
                   </div>
-                  <button className="btn btn--green btn--lg form-submit w-full" type="submit">
-                    Unirme al club ✦
+                  {clubError && (
+                    <p className="text-xs font-bold text-rose-600">{clubError}</p>
+                  )}
+                  <button
+                    className="btn btn--green btn--lg form-submit w-full disabled:opacity-50"
+                    type="submit"
+                    disabled={clubSubmitting}
+                  >
+                    {clubSubmitting ? 'Registrando...' : 'Unirme al club ✦'}
                   </button>
                 </form>
               )}
@@ -378,7 +512,7 @@ export const LandingPageView = ({ onNavigate }) => {
       </section>
 
       {/* 7. SEDES / VISÍTANOS (CHIMBOTE & NUEVO CHIMBOTE) */}
-      <section className="sedes" id="sedes">
+      <section className="sedes scroll-mt-24" id="sedes">
         <div className="container">
           <div className="text-center mb-8">
             <h2 className="section-title">Dónde encontrarnos</h2>
@@ -405,9 +539,9 @@ export const LandingPageView = ({ onNavigate }) => {
                 </button>
                 <a 
                   className="btn btn--map btn--sm" 
-                  href="https://maps.google.com/?q=Villa+Espana+Chimbote" 
+                  href="https://maps.app.goo.gl/iQpv4ecNKVDnbCVe9?g_st=iw" 
                   target="_blank" 
-                  rel="noopener"
+                  rel="noopener noreferrer"
                 >
                   Ver en Maps
                 </a>
@@ -433,9 +567,9 @@ export const LandingPageView = ({ onNavigate }) => {
                 </button>
                 <a 
                   className="btn btn--map btn--sm" 
-                  href="https://maps.google.com/?q=Av.+Pacifico+Mz.+B+Lt.+12+Nuevo+Chimbote" 
+                  href="https://maps.app.goo.gl/DthVDCXZtbMooR1N7?g_st=iw" 
                   target="_blank" 
-                  rel="noopener"
+                  rel="noopener noreferrer"
                 >
                   Ver en Maps
                 </a>
