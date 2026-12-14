@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp, SEDES } from '../context/AppContext';
 import { validarDNI, validarRUC, consultarDocumento } from '../services/sunatService';
-import { getProductPrice, getProductStock, extractCategories } from '../services/productUtils';
+import { getProductPrice, getProductStock, extractCategories, isVisibleInSede } from '../services/productUtils';
 import { getLoyaltyConfig, getClientStamps, findLoyaltyClientByPhone } from '../services/loyaltyUtils';
 import {
   Search,
@@ -53,12 +53,12 @@ export const VentasView = ({ isCartOpen, setIsCartOpen }) => {
   const [customPrecio, setCustomPrecio] = useState('');
   const [customCantidad, setCustomCantidad] = useState(1);
 
-  // Filtrar productos autorizados para el Punto de Venta (POS)
+  // Filtrar productos autorizados para el Punto de Venta (POS) de la sede activa
   const productosPOS = useMemo(() => {
     return (productos || []).filter(
-      (p) => p && p.controla_stock !== false && p.en_inventario !== false && p.visiblePOS !== false
+      (p) => p && p.controla_stock !== false && p.en_inventario !== false && isVisibleInSede(p, sede)
     );
-  }, [productos]);
+  }, [productos, sede]);
 
   // Categorías derivadas dinámicamente de Firestore
   const dynamicCategories = useMemo(() => extractCategories(productosPOS), [productosPOS]);

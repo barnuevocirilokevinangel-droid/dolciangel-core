@@ -13,7 +13,8 @@ import {
   getProductCost,
   extractCategories,
   getCategoryIcon,
-  calculateNetMargin
+  calculateNetMargin,
+  isVisibleInSede
 } from '../services/productUtils';
 import { ProductImage } from './ProductImage';
 import { ImageUploader } from './ImageUploader';
@@ -68,7 +69,8 @@ export const AdminProductManager = () => {
   const [formVisibleBA, setFormVisibleBA] = useState(true);
   const [formVisibleVE, setFormVisibleVE] = useState(true);
   const [formControlaStock, setFormControlaStock] = useState(true);
-  const [formVisiblePOS, setFormVisiblePOS] = useState(true);
+  const [formVisiblePOS_BA, setFormVisiblePOS_BA] = useState(true);
+  const [formVisiblePOS_VE, setFormVisiblePOS_VE] = useState(true);
   const [formRecetaId, setFormRecetaId] = useState(null);
 
   const isDueno = perfil?.isDueno ?? false;
@@ -153,7 +155,8 @@ export const AdminProductManager = () => {
     setFormVisibleBA(true);
     setFormVisibleVE(true);
     setFormControlaStock(true);
-    setFormVisiblePOS(true);
+    setFormVisiblePOS_BA(true);
+    setFormVisiblePOS_VE(true);
     setFormRecetaId(null);
     setShowCreateModal(true);
   };
@@ -182,7 +185,8 @@ export const AdminProductManager = () => {
     setFormVisibleBA(p.visible_BA ?? p.mostrar_en_carta ?? true);
     setFormVisibleVE(p.visible_VE ?? p.mostrar_en_carta ?? true);
     setFormControlaStock(p.controla_stock !== false && p.en_inventario !== false);
-    setFormVisiblePOS(p.visiblePOS !== false);
+    setFormVisiblePOS_BA(isVisibleInSede(p, 'BA'));
+    setFormVisiblePOS_VE(isVisibleInSede(p, 'VE'));
     const linkedReceta = p.receta_id || recetasById.get(p.id)?.id || null;
     setFormRecetaId(linkedReceta);
   };
@@ -260,7 +264,9 @@ export const AdminProductManager = () => {
         stock_VE: sVE,
         controla_stock: Boolean(formControlaStock),
         en_inventario: Boolean(formControlaStock),
-        visiblePOS: Boolean(formVisiblePOS),
+        visiblePOS_BA: Boolean(formVisiblePOS_BA),
+        visiblePOS_VE: Boolean(formVisiblePOS_VE),
+        visiblePOS: Boolean(formVisiblePOS_BA || formVisiblePOS_VE),
         esPedidoGrande: Boolean(formEsPedidoGrande),
         visible_BA: Boolean(formVisibleBA),
         visible_VE: Boolean(formVisibleVE),
@@ -1089,42 +1095,72 @@ export const AdminProductManager = () => {
                       </label>
                     </div>
 
-                    {/* Toggle Mostrar en Punto de Venta (POS) */}
-                    <div className={`p-4 rounded-2xl border transition-all ${
-                      formVisiblePOS
-                        ? 'bg-gradient-to-r from-emerald-50/80 to-teal-50/40 border-emerald-300 shadow-xs'
-                        : 'bg-slate-50 border-slate-200'
-                    }`}>
-                      <label className="flex items-start justify-between cursor-pointer gap-3">
-                        <div className="flex-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-base">{formVisiblePOS ? '👁️' : '🙈'}</span>
-                            <span className="font-extrabold text-slate-900 text-sm">
-                              Mostrar en punto de venta (POS)
+                    {/* Toggles Independientes de Visibilidad en POS por Sede */}
+                    <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-3">
+                      <div>
+                        <span className="font-extrabold text-slate-900 text-sm block">
+                          Visibilidad en Punto de Venta (POS) por Sede
+                        </span>
+                        <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                          Activa o pausa este producto de forma independiente en cada local sin perder su stock, receta ni historial.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {/* Buenos Aires */}
+                        <label
+                          className={`flex items-center justify-between gap-2.5 p-3 rounded-xl border cursor-pointer transition-all ${
+                            formVisiblePOS_BA
+                              ? 'bg-emerald-50/80 border-emerald-300'
+                              : 'bg-white border-slate-200'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <span className="font-bold text-slate-900 text-xs block">
+                              🏔️ Visible en POS Buenos Aires
                             </span>
-                            <span className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider ${
-                              formVisiblePOS
-                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                : 'bg-amber-100 text-amber-800 border border-amber-300'
-                            }`}>
-                              {formVisiblePOS ? 'Visible en Ventas' : 'Oculto en POS'}
+                            <span className={`text-[10px] font-bold ${formVisiblePOS_BA ? 'text-emerald-700' : 'text-slate-400'}`}>
+                              {formVisiblePOS_BA ? 'Activo en BA y Carta Web' : 'Oculto en BA'}
                             </span>
                           </div>
-                          <p className="text-[11px] text-slate-600 mt-1 leading-snug">
-                            Activa o pausa este producto en el mostrador de Ventas sin perder su stock, receta ni historial (ideal para postres de temporada).
-                          </p>
-                        </div>
+                          <div className="relative inline-flex items-center cursor-pointer flex-shrink-0">
+                            <input
+                              type="checkbox"
+                              checked={formVisiblePOS_BA}
+                              onChange={(e) => setFormVisiblePOS_BA(e.target.checked)}
+                              className="sr-only peer"
+                            />
+                            <div className="w-10 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600"></div>
+                          </div>
+                        </label>
 
-                        <div className="relative inline-flex items-center cursor-pointer flex-shrink-0 pt-0.5">
-                          <input
-                            type="checkbox"
-                            checked={formVisiblePOS}
-                            onChange={(e) => setFormVisiblePOS(e.target.checked)}
-                            className="sr-only peer"
-                          />
-                          <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[4px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600"></div>
-                        </div>
-                      </label>
+                        {/* Villa España */}
+                        <label
+                          className={`flex items-center justify-between gap-2.5 p-3 rounded-xl border cursor-pointer transition-all ${
+                            formVisiblePOS_VE
+                              ? 'bg-emerald-50/80 border-emerald-300'
+                              : 'bg-white border-slate-200'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <span className="font-bold text-slate-900 text-xs block">
+                              🏖️ Visible en POS Villa España
+                            </span>
+                            <span className={`text-[10px] font-bold ${formVisiblePOS_VE ? 'text-emerald-700' : 'text-slate-400'}`}>
+                              {formVisiblePOS_VE ? 'Activo en VE' : 'Oculto en VE'}
+                            </span>
+                          </div>
+                          <div className="relative inline-flex items-center cursor-pointer flex-shrink-0">
+                            <input
+                              type="checkbox"
+                              checked={formVisiblePOS_VE}
+                              onChange={(e) => setFormVisiblePOS_VE(e.target.checked)}
+                              className="sr-only peer"
+                            />
+                            <div className="w-10 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600"></div>
+                          </div>
+                        </label>
+                      </div>
                     </div>
 
                     {formControlaStock ? (

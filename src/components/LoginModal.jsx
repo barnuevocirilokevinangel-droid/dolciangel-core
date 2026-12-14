@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useApp, SEDES, PERFILES } from '../context/AppContext';
 import { Store, User, Lock, Delete, ArrowLeft, Check, Sparkles, ShieldCheck } from 'lucide-react';
 
-export const LoginModal = ({ isOpen, onClose, canClose = false }) => {
+export const LoginModal = ({ isOpen, onClose, canClose = false, onBackToPublic = null }) => {
   const { sede: currentSede, perfil: currentPerfil, login } = useApp();
 
   const [step, setStep] = useState(1); // 1: Elegir local, 2: Elegir perfil, 3: Ingresar PIN
@@ -10,6 +10,7 @@ export const LoginModal = ({ isOpen, onClose, canClose = false }) => {
   const [selectedPerfil, setSelectedPerfil] = useState(null);
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
+  const [pressedKey, setPressedKey] = useState(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -29,25 +30,21 @@ export const LoginModal = ({ isOpen, onClose, canClose = false }) => {
         setPin('');
       }
       setError('');
+      setPressedKey(null);
     }
   }, [isOpen, currentSede, currentPerfil]);
 
-  if (!isOpen) return null;
-
-  const handleSelectSede = (sedeKey) => {
-    setSelectedSede(sedeKey);
-    setStep(2);
-    setError('');
-  };
-
-  const handleSelectPerfil = (perfilObj) => {
-    setSelectedPerfil(perfilObj);
-    setPin('');
-    setError('');
-    setStep(3);
-  };
-
   const targetPinLength = selectedPerfil?.defaultPin ? selectedPerfil.defaultPin.length : 4;
+
+  const verifyPin = (pinToTest) => {
+    const success = login(selectedSede, selectedPerfil, pinToTest);
+    if (success) {
+      onClose();
+    } else {
+      setError('PIN incorrecto. Intenta nuevamente.');
+      setPin('');
+    }
+  };
 
   const handlePinInput = (digit) => {
     if (pin.length < targetPinLength) {
@@ -70,18 +67,59 @@ export const LoginModal = ({ isOpen, onClose, canClose = false }) => {
     setError('');
   };
 
-  const verifyPin = (pinToTest) => {
-    const success = login(selectedSede, selectedPerfil, pinToTest);
-    if (success) {
-      onClose();
-    } else {
-      setError('PIN incorrecto. Intenta nuevamente.');
-      setPin('');
-    }
+  // Soporte de teclado físico en PC (0-9 / Numpad, Backspace, Escape/Delete) solo en paso de PIN
+  useEffect(() => {
+    if (!isOpen || step !== 3 || !selectedPerfil) return;
+
+    let flashTimer = null;
+    const triggerKeyFeedback = (keyId) => {
+      setPressedKey(keyId);
+      if (flashTimer) clearTimeout(flashTimer);
+      flashTimer = setTimeout(() => setPressedKey(null), 140);
+    };
+
+    const handleKeyDown = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key >= '0' && e.key <= '9' && e.key.length === 1) {
+        e.preventDefault();
+        triggerKeyFeedback(e.key);
+        handlePinInput(e.key);
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        triggerKeyFeedback('Backspace');
+        handleDeletePin();
+      } else if (e.key === 'Escape' || e.key === 'Delete') {
+        e.preventDefault();
+        triggerKeyFeedback('Clear');
+        handleClearPin();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      if (flashTimer) clearTimeout(flashTimer);
+    };
+  }, [isOpen, step, selectedPerfil, selectedSede, pin, targetPinLength]);
+
+  if (!isOpen) return null;
+
+  const handleSelectSede = (sedeKey) => {
+    setSelectedSede(sedeKey);
+    setStep(2);
+    setError('');
+  };
+
+  const handleSelectPerfil = (perfilObj) => {
+    setSelectedPerfil(perfilObj);
+    setPin('');
+    setError('');
+    setStep(3);
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm animate-fadeIn">
+    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm animate-fadeIn overflow-y-auto">
       <div className="bg-white rounded-3xl shadow-2xl border border-pink-100 w-full max-w-md overflow-hidden relative transition-all">
         {/* Cabecera superior decorativa */}
         <div className="bg-gradient-to-r from-brand-700 via-brand-600 to-pink-500 p-6 text-white text-center relative">
@@ -251,32 +289,56 @@ export const LoginModal = ({ isOpen, onClose, canClose = false }) => {
                 </div>
               )}
 
-              {/* Teclado numérico táctil */}
+              {/* Teclado numérico táctil (y con feedback para teclado físico en PC) */}
               <div className="grid grid-cols-3 gap-2.5 max-w-[260px] mx-auto pt-2">
-                {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((num) => (
-                  <button
-                    key={num}
-                    onClick={() => handlePinInput(num.toString())}
-                    className="h-12 rounded-2xl bg-slate-100 hover:bg-pink-100/70 text-slate-800 font-bold text-lg shadow-sm border border-slate-200/80 active:scale-95 transition-all flex items-center justify-center hover:text-brand-800"
-                  >
-                    {num}
-                  </button>
-                ))}
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((num) => {
+                  const keyStr = num.toString();
+                  const isActiveKey = pressedKey === keyStr;
+                  return (
+                    <button
+                      key={num}
+                      type="button"
+                      onClick={() => handlePinInput(keyStr)}
+                      className={`h-12 rounded-2xl font-bold text-lg shadow-sm border active:scale-95 transition-all flex items-center justify-center ${
+                        isActiveKey
+                          ? 'bg-brand-600 text-white border-brand-600 scale-95 shadow-md'
+                          : 'bg-slate-100 hover:bg-pink-100/70 text-slate-800 border-slate-200/80 hover:text-brand-800'
+                      }`}
+                    >
+                      {num}
+                    </button>
+                  );
+                })}
                 <button
+                  type="button"
                   onClick={handleClearPin}
-                  className="h-12 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-semibold text-xs shadow-sm border border-slate-200/80 active:scale-95 transition-all flex items-center justify-center"
+                  className={`h-12 rounded-2xl font-semibold text-xs shadow-sm border active:scale-95 transition-all flex items-center justify-center ${
+                    pressedKey === 'Clear'
+                      ? 'bg-slate-300 text-slate-900 border-slate-400 scale-95'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border-slate-200/80'
+                  }`}
                 >
                   Limpiar
                 </button>
                 <button
+                  type="button"
                   onClick={() => handlePinInput('0')}
-                  className="h-12 rounded-2xl bg-slate-100 hover:bg-pink-100/70 text-slate-800 font-bold text-lg shadow-sm border border-slate-200/80 active:scale-95 transition-all flex items-center justify-center hover:text-brand-800"
+                  className={`h-12 rounded-2xl font-bold text-lg shadow-sm border active:scale-95 transition-all flex items-center justify-center ${
+                    pressedKey === '0'
+                      ? 'bg-brand-600 text-white border-brand-600 scale-95 shadow-md'
+                      : 'bg-slate-100 hover:bg-pink-100/70 text-slate-800 border-slate-200/80 hover:text-brand-800'
+                  }`}
                 >
                   0
                 </button>
                 <button
+                  type="button"
                   onClick={handleDeletePin}
-                  className="h-12 rounded-2xl bg-slate-100 hover:bg-rose-100 text-slate-700 hover:text-rose-700 shadow-sm border border-slate-200/80 active:scale-95 transition-all flex items-center justify-center"
+                  className={`h-12 rounded-2xl shadow-sm border active:scale-95 transition-all flex items-center justify-center ${
+                    pressedKey === 'Backspace'
+                      ? 'bg-rose-200 text-rose-800 border-rose-300 scale-95'
+                      : 'bg-slate-100 hover:bg-rose-100 text-slate-700 hover:text-rose-700 border-slate-200/80'
+                  }`}
                 >
                   <Delete className="w-5 h-5" />
                 </button>
@@ -284,13 +346,25 @@ export const LoginModal = ({ isOpen, onClose, canClose = false }) => {
 
               <div className="text-center pt-2 text-[11px] text-slate-400">
                 {selectedPerfil?.isDueno 
-                  ? 'Seguridad de Administrador' 
-                  : 'Ingresa tu PIN asignado de 4 dígitos'}
+                  ? 'Seguridad de Administrador • Puedes usar tu teclado numérico' 
+                  : 'Ingresa tu PIN asignado de 4 dígitos (táctil o teclado)'}
               </div>
             </div>
           )}
         </div>
       </div>
+
+      {onBackToPublic && (
+        <div className="mt-6 text-center">
+          <button
+            type="button"
+            onClick={onBackToPublic}
+            className="text-xs text-slate-300 hover:text-white underline font-semibold transition-colors"
+          >
+            ← Volver a la página web pública
+          </button>
+        </div>
+      )}
     </div>
   );
 };

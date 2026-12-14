@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { db, doc, setDoc, serverTimestamp } from '../services/firebase';
 import { usePublicCart } from '../context/PublicCartContext';
-import { getProductPrice, getProductStock, getCategoryIcon, sortProductsForCarta } from '../services/productUtils';
+import { getProductPrice, getProductStock, getCategoryIcon, sortProductsForCarta, isVisibleInSede } from '../services/productUtils';
 import { resolveWhatsAppNumber, buildWhatsAppUrl } from '../services/whatsapp';
 
 const COMPLEMENTARY_KEYS = ['cafes', 'jugos', 'bocados', 'bebidas', 'cafe', 'infusion', 'frappe', 'bocado', 'bebida'];
@@ -44,7 +44,7 @@ export const PublicCartOverlay = ({ productos = [], telefonoWhatsapp, onNotify }
   const upsellProducts = useMemo(() => {
     const eligible = sortProductsForCarta(productos).filter((p) => {
       if (!p) return false;
-      if (p.visiblePOS === false) return false;
+      if (!isVisibleInSede(p, 'BA')) return false;
       if (p.mostrar_en_carta === false || p.visible_BA === false) return false;
       if (p.esPedidoGrande) return false;
       if (getProductStock(p, 'BA') <= 0) return false;

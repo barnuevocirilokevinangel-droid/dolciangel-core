@@ -129,15 +129,8 @@ const MainLayout = ({ onNavigate }) => {
           isOpen={true} 
           onClose={() => {}}
           canClose={false}
+          onBackToPublic={() => onNavigate && onNavigate('landing')}
         />
-        <div className="fixed bottom-6 z-50 text-center">
-          <button
-            onClick={() => onNavigate && onNavigate('landing')}
-            className="text-xs text-slate-400 hover:text-white underline font-semibold transition-colors"
-          >
-            ← Volver a la página web pública
-          </button>
-        </div>
       </div>
     );
   }

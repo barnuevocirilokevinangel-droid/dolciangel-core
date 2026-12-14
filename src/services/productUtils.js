@@ -250,3 +250,17 @@ export function getProductDiscountInfo(product, sede = 'BA') {
   }
   return { hasDiscount: false, precioAnterior: 0, savings: 0 };
 }
+
+/**
+ * Determina si un producto está visible en el POS de una sede específica ('BA' | 'VE'),
+ * manteniendo retrocompatibilidad total con el campo legado `visiblePOS`.
+ */
+export function isVisibleInSede(producto, sede = 'BA') {
+  if (!producto) return false;
+  const fallback = producto.visiblePOS !== false;
+  const isVE = sede === 'VE' || sede === 'villaEspana' || sede === 'Villa España';
+  if (isVE) {
+    return producto.visiblePOS_VE !== undefined ? Boolean(producto.visiblePOS_VE) : fallback;
+  }
+  return producto.visiblePOS_BA !== undefined ? Boolean(producto.visiblePOS_BA) : fallback;
+}

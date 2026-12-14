@@ -722,6 +722,8 @@ export const CosteoView = () => {
             precio: finalPrecioBA,
             controla_stock: true,
             visiblePOS: true,
+            visiblePOS_BA: true,
+            visiblePOS_VE: true,
             stock_BA: 0,
             stock_VE: 0,
             disponible: true,

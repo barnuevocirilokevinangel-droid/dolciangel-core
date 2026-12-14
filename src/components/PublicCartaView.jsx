@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { db, collections, onSnapshot, doc, setDoc, serverTimestamp } from '../services/firebase';
-import { getProductPrice, getProductStock, extractCategories, getCategoryIcon, sortProductsForCarta, getProductUrgencyBadge, getProductDiscountInfo } from '../services/productUtils';
+import { getProductPrice, getProductStock, extractCategories, getCategoryIcon, sortProductsForCarta, getProductUrgencyBadge, getProductDiscountInfo, isVisibleInSede } from '../services/productUtils';
 import { WHATSAPP_NUMBER, resolveWhatsAppNumber, buildWhatsAppUrl } from '../services/whatsapp';
 import { usePublicCart } from '../context/PublicCartContext';
 import { PublicCartOverlay } from './PublicCartOverlay';
@@ -235,10 +235,10 @@ export const PublicCartaView = ({ onNavigate }) => {
     handleSelectFlavor(nextIdx);
   };
 
-  // Filtrado de productos disponibles ordenados por ordenCarta (y nombre como desempate)
+  // Filtrado de productos disponibles ordenados por ordenCarta (despacho desde Buenos Aires)
   const availablePublicProducts = useMemo(() => {
     const visibles = productos.filter(p => {
-      const isVisible = (p.mostrar_en_carta !== false) && (p.visible_BA !== false);
+      const isVisible = (p.mostrar_en_carta !== false) && (p.visible_BA !== false) && isVisibleInSede(p, 'BA');
       return isVisible;
     });
     return sortProductsForCarta(visibles);

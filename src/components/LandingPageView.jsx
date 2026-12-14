@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { db, collections, doc, getDoc, setDoc, onSnapshot, serverTimestamp } from '../services/firebase';
-import { getProductPrice, sortProductsForCarta, getProductUrgencyBadge, getProductDiscountInfo } from '../services/productUtils';
+import { getProductPrice, sortProductsForCarta, getProductUrgencyBadge, getProductDiscountInfo, isVisibleInSede } from '../services/productUtils';
 import { WHATSAPP_NUMBER, WHATSAPP_DISPLAY, resolveWhatsAppNumber, buildWhatsAppUrl } from '../services/whatsapp';
 import { usePublicCart } from '../context/PublicCartContext';
 import { PublicCartOverlay } from './PublicCartOverlay';
@@ -103,10 +103,10 @@ export const LandingPageView = ({ onNavigate }) => {
     return valid ? valid.trim() : null;
   };
 
-  // Los 4 primeros productos visibles (visiblePOS !== false) ordenados por ordenCarta que tengan foto real
+  // Los 4 primeros productos visibles en BA ordenados por ordenCarta que tengan foto real
   const featuredProducts = useMemo(() => {
     const elegibles = productos.filter(
-      (p) => p && p.visiblePOS !== false && Boolean(getRealProductImage(p))
+      (p) => p && isVisibleInSede(p, 'BA') && Boolean(getRealProductImage(p))
     );
     return sortProductsForCarta(elegibles).slice(0, 4);
   }, [productos]);

@@ -6,7 +6,8 @@ import {
   getProductPrice, 
   getProductStock, 
   getCategoryIcon,
-  sortProductsForCarta
+  sortProductsForCarta,
+  isVisibleInSede
 } from '../services/productUtils';
 import { buildWhatsAppUrl } from '../services/whatsapp';
 import { ProductImage } from './ProductImage';
@@ -675,9 +676,9 @@ export const CartaWebView = () => {
                               Catering
                             </span>
                           )}
-                          {prod.visiblePOS === false && (
+                          {!isVisibleInSede(prod, 'BA') && (
                             <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800">
-                              Oculto en POS
+                              Oculto en POS BA
                             </span>
                           )}
                         </div>
