@@ -337,8 +337,8 @@ export const AppProvider = ({ children }) => {
       console.error('Error al escuchar movimientos de caja:', error);
     });
 
-    // KARDEX
-    const qKardex = query(collections.kardex, orderBy('fecha', 'desc'), limit(100));
+    // KARDEX (Bitácora inmutable de inventario)
+    const qKardex = query(collections.kardex, orderBy('fecha', 'desc'), limit(250));
     const unsubKardex = onSnapshot(qKardex, (snapshot) => {
       const k = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
       setKardex(k);
@@ -816,13 +816,16 @@ export const AppProvider = ({ children }) => {
           // Escritura de la venta
           tx.set(ventaRef, ventaDocData);
 
-          // Descuento atómico y sincronizado (campo legado y anidado) + Kardex
+          // Descuento atómico y sincronizado (campo legado y anidado) + Kardex inmutable
           for (const item of stockControlledItems) {
             const pId = String(item.product.id);
             const entry = prodSnaps.get(pId);
+            const curr = entry?.snap?.exists()
+              ? getProductStock({ id: pId, ...entry.snap.data() }, sede)
+              : 0;
+            const nextStock = Math.max(0, curr - item.quantity);
+
             if (entry?.snap?.exists()) {
-              const curr = getProductStock({ id: pId, ...entry.snap.data() }, sede);
-              const nextStock = Math.max(0, curr - item.quantity);
               tx.update(entry.ref, {
                 [stockFieldLegacy]: nextStock,
                 [stockFieldNested]: nextStock,
@@ -840,11 +843,16 @@ export const AppProvider = ({ children }) => {
               tipo: 'VENTA',
               productoId: pId,
               productoNombre: item.product.nombre,
+              stockAntes: curr,
+              stockDespues: nextStock,
+              diferencia: -item.quantity,
               cantidad: -item.quantity,
               precioUnitario: Number(getProductPrice(item.product, sede) || 0),
               total: Number(item.subtotal || 0),
               motivo: `Venta ${saleId} (${effectiveTipoComprobante} - ${targetAccount.name})`,
-              responsable: perfil.nombre
+              operadorNombre: perfil?.nombre || 'Colaborador',
+              operadorRol: perfil?.rol || 'Colaborador',
+              responsable: perfil?.nombre || 'Colaborador'
             });
           }
 
@@ -1153,9 +1161,9 @@ export const AppProvider = ({ children }) => {
         // 1. Devolver stock solo a productos existentes en catálogo (evita abortar si un producto fue borrado)
         for (const { item, pId, pRef, snap } of prodEntries) {
           const qty = Number(item.cantidad || 0);
+          const curr = snap.exists() ? getProductStock({ id: pId, ...snap.data() }, targetSedeId) : 0;
+          const nextStock = curr + qty;
           if (snap.exists() && qty > 0) {
-            const curr = getProductStock({ id: pId, ...snap.data() }, targetSedeId);
-            const nextStock = curr + qty;
             tx.update(pRef, {
               [stockFieldLegacy]: nextStock,
               [nestedStockField]: nextStock,
@@ -1171,11 +1179,16 @@ export const AppProvider = ({ children }) => {
               fecha: nowIso,
               timestamp: serverTimestamp(),
               sede: targetSedeId,
-              tipo: 'INGRESO',
+              tipo: 'ANULACION',
               productoId: pId,
               productoNombre: item.nombre || 'Producto',
+              stockAntes: curr,
+              stockDespues: nextStock,
+              diferencia: qty,
               cantidad: qty,
               motivo: `Devolución de stock por anulación${notaCreditoData ? ` (NC ${notaCreditoData.codigoCompleto})` : ''} de venta ${venta.id}`,
+              operadorNombre: perfil?.nombre || 'Admin',
+              operadorRol: perfil?.rol || 'Administrador',
               responsable: perfil?.nombre || 'Admin'
             });
           }
@@ -1243,6 +1256,133 @@ export const AppProvider = ({ children }) => {
     }
   };
 
+  /**
+   * Ajuste de stock atómico y validado por rol/sede con bitácora inmutable en `kardex`.
+   * - Si el usuario NO es Dueño, bloquea estrictamente cualquier cambio a una sede distinta a la suya.
+   * - Registra `stockAntes`, `stockDespues`, `diferencia`, `operadorNombre`, `operadorRol` y `motivo`.
+   */
+  const adjustProductStock = async (producto, { stockBA, stockVE, motivo = 'Conteo físico y cuadre de inventario' } = {}) => {
+    if (!producto?.id || !perfil || !sede) {
+      throw new Error('Sesión o producto inválido para ajustar stock');
+    }
+
+    const isOwner = Boolean(perfil?.isDueno);
+    const allowedSede = isOwner ? null : (perfil.sede === 'VE' || perfil.sede === 'BA' ? perfil.sede : sede);
+
+    // Validación estricta: un empleado jamás puede sobrescribir la sede que no le corresponde
+    if (!isOwner) {
+      if (allowedSede === 'VE' && stockBA !== undefined) {
+        throw new Error('Acceso denegado: solo puedes modificar stock de Villa España');
+      }
+      if (allowedSede === 'BA' && stockVE !== undefined) {
+        throw new Error('Acceso denegado: solo puedes modificar stock de Buenos Aires');
+      }
+    }
+
+    const parsedBA = stockBA !== undefined ? parseInt(stockBA, 10) : undefined;
+    const parsedVE = stockVE !== undefined ? parseInt(stockVE, 10) : undefined;
+
+    if (parsedBA !== undefined && (Number.isNaN(parsedBA) || parsedBA < 0)) {
+      throw new Error('Ingresa un stock válido (0 o mayor) para Buenos Aires');
+    }
+    if (parsedVE !== undefined && (Number.isNaN(parsedVE) || parsedVE < 0)) {
+      throw new Error('Ingresa un stock válido (0 o mayor) para Villa España');
+    }
+
+    const prodId = String(producto.id);
+    const prodRef = doc(db, 'productos', prodId);
+    const nowIso = new Date().toISOString();
+    const cleanMotivo = String(motivo || '').trim() || 'Ajuste manual de inventario';
+    const operadorNombre = perfil?.nombre || 'Colaborador';
+    const operadorRol = perfil?.rol || (isOwner ? 'Administrador General' : 'Colaborador');
+
+    return runTransaction(db, async (tx) => {
+      const snap = await tx.get(prodRef);
+      if (!snap.exists()) {
+        throw new Error('Producto no encontrado en Firestore');
+      }
+      const data = { id: snap.id, ...snap.data() };
+      const currentBA = getProductStock(data, 'BA');
+      const currentVE = getProductStock(data, 'VE');
+
+      const nextBA = isOwner || allowedSede === 'BA'
+        ? (parsedBA !== undefined ? parsedBA : currentBA)
+        : currentBA;
+      const nextVE = isOwner || allowedSede === 'VE'
+        ? (parsedVE !== undefined ? parsedVE : currentVE)
+        : currentVE;
+
+      const deltaBA = nextBA - currentBA;
+      const deltaVE = nextVE - currentVE;
+
+      const updateFields = {
+        disponible: nextBA > 0 || nextVE > 0,
+        updatedAt: serverTimestamp()
+      };
+
+      if (isOwner || allowedSede === 'BA') {
+        updateFields.stock_BA = nextBA;
+        updateFields['stock.buenosAires'] = nextBA;
+      }
+      if (isOwner || allowedSede === 'VE') {
+        updateFields.stock_VE = nextVE;
+        updateFields['stock.villaEspana'] = nextVE;
+      }
+
+      tx.update(prodRef, updateFields);
+
+      if (deltaBA !== 0 && (isOwner || allowedSede === 'BA')) {
+        const kIdBA = `K-AJUSTE-BA-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+        tx.set(doc(db, 'kardex', kIdBA), {
+          id: kIdBA,
+          fecha: nowIso,
+          timestamp: serverTimestamp(),
+          sede: 'BA',
+          tipo: deltaBA > 0 ? 'INGRESO_STOCK' : 'RETIRO_STOCK',
+          subtipo: 'AJUSTE_MANUAL',
+          productoId: prodId,
+          productoNombre: data.nombre || producto.nombre || 'Producto',
+          stockAntes: currentBA,
+          stockDespues: nextBA,
+          diferencia: deltaBA,
+          cantidad: deltaBA,
+          motivo: cleanMotivo,
+          justificacion: `Ajuste manual de stock de ${currentBA} a ${nextBA} un. en Buenos Aires`,
+          operadorNombre,
+          operadorRol,
+          responsable: operadorNombre,
+          origen: 'Ajuste de Inventario'
+        });
+      }
+
+      if (deltaVE !== 0 && (isOwner || allowedSede === 'VE')) {
+        const kIdVE = `K-AJUSTE-VE-${Date.now() + 1}-${Math.floor(Math.random() * 1000)}`;
+        tx.set(doc(db, 'kardex', kIdVE), {
+          id: kIdVE,
+          fecha: nowIso,
+          timestamp: serverTimestamp(),
+          sede: 'VE',
+          tipo: deltaVE > 0 ? 'INGRESO_STOCK' : 'RETIRO_STOCK',
+          subtipo: 'AJUSTE_MANUAL',
+          productoId: prodId,
+          productoNombre: data.nombre || producto.nombre || 'Producto',
+          stockAntes: currentVE,
+          stockDespues: nextVE,
+          diferencia: deltaVE,
+          cantidad: deltaVE,
+          motivo: cleanMotivo,
+          justificacion: `Ajuste manual de stock de ${currentVE} a ${nextVE} un. en Villa España`,
+          operadorNombre,
+          operadorRol,
+          responsable: operadorNombre,
+          origen: 'Ajuste de Inventario'
+        });
+      }
+
+      return { nextBA, nextVE, deltaBA, deltaVE };
+    });
+  };
+
   return (
     <AppContext.Provider value={{
       sede,
@@ -1289,6 +1429,7 @@ export const AppProvider = ({ children }) => {
       seedInitialProducts,
       processSale,
       anularVenta,
+      adjustProductStock,
       refreshSunatStatus,
       toast,
       showToast

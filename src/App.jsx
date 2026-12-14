@@ -65,7 +65,16 @@ export const resolveCurrentRoute = () => {
   return 'landing';
 };
 
-const OWNER_ONLY_TABS = new Set(['costeo', 'stats', 'contabilidad', 'web', 'admin']);
+const OWNER_ONLY_TABS = new Set([
+  'historial',
+  'comandas',
+  'resumen',
+  'costeo',
+  'stats',
+  'contabilidad',
+  'web',
+  'admin'
+]);
 
 const MainLayout = ({ onNavigate }) => {
   const { 
@@ -83,6 +92,13 @@ const MainLayout = ({ onNavigate }) => {
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isSwitchModalOpen, setIsSwitchModalOpen] = useState(false);
   const isDueno = Boolean(perfil?.isDueno);
+
+  // Redirección automática a Ventas si un empleado queda en una pestaña exclusiva de Dueño
+  useEffect(() => {
+    if (perfil && !isDueno && OWNER_ONLY_TABS.has(activeTab)) {
+      setActiveTab('ventas');
+    }
+  }, [perfil, isDueno, activeTab, setActiveTab]);
 
   // Sincronizar URL /admin/contabilidad con activeTab (solo Dueño)
   useEffect(() => {

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useApp, SEDES } from '../context/AppContext';
 import { 
   db, 
@@ -39,6 +39,7 @@ export const HistorialGlobalView = () => {
   const { 
     sede, 
     perfil, 
+    setActiveTab,
     ventas, 
     movimientosCaja, 
     kardex, 
@@ -49,14 +50,35 @@ export const HistorialGlobalView = () => {
   const [activeSubTab, setActiveSubTab] = useState('ventas'); // 'ventas', 'caja', 'kardex', 'canjes'
   const [filterSede, setFilterSede] = useState('TODAS');
   const [searchTerm, setSearchTerm] = useState('');
+  const [kardexProdFilter, setKardexProdFilter] = useState('TODOS');
+  const [kardexOperadorFilter, setKardexOperadorFilter] = useState('TODOS');
 
-  // Modales de Edición Exclusiva para Dueño 👑
-  const [editingKardex, setEditingKardex] = useState(null);
-  const [editKardexMotivo, setEditKardexMotivo] = useState('');
-  const [editKardexJustificacion, setEditKardexJustificacion] = useState('');
-  const [editKardexResponsable, setEditKardexResponsable] = useState('');
+  const isDueno = Boolean(perfil?.isDueno);
 
-  const isDueno = perfil?.isDueno ?? false;
+  // Protección defensiva: Historial es exclusivo del Dueño
+  useEffect(() => {
+    if (!isDueno) {
+      setActiveTab('ventas');
+    }
+  }, [isDueno, setActiveTab]);
+
+  // Opciones dinámicas de filtros para Kardex (Producto y Empleado)
+  const kardexProductosOptions = useMemo(() => {
+    const names = new Set();
+    (kardex || []).forEach((k) => {
+      if (k?.productoNombre) names.add(String(k.productoNombre).trim());
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [kardex]);
+
+  const kardexOperadoresOptions = useMemo(() => {
+    const ops = new Set();
+    (kardex || []).forEach((k) => {
+      const op = String(k?.operadorNombre || k?.responsable || '').trim();
+      if (op) ops.add(op);
+    });
+    return Array.from(ops).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [kardex]);
 
   // 1. Filtrado de Movimientos de Caja
   const filteredCaja = useMemo(() => {
@@ -71,18 +93,23 @@ export const HistorialGlobalView = () => {
     });
   }, [movimientosCaja, filterSede, searchTerm]);
 
-  // 2. Filtrado de Kardex
+  // 2. Filtrado de Kardex (por Sede, Producto, Empleado y texto libre)
   const filteredKardex = useMemo(() => {
     return kardex.filter(k => {
       const matchSede = filterSede === 'TODAS' || k.sede === filterSede;
+      const opName = String(k.operadorNombre || k.responsable || '').trim();
+      const matchProd = kardexProdFilter === 'TODOS' || String(k.productoNombre || '').trim() === kardexProdFilter;
+      const matchOp = kardexOperadorFilter === 'TODOS' || opName === kardexOperadorFilter;
       const term = searchTerm.toLowerCase();
-      const matchSearch = (k.productoNombre || '').toLowerCase().includes(term) ||
+      const matchSearch = !term ||
+                          (k.productoNombre || '').toLowerCase().includes(term) ||
                           (k.motivo || '').toLowerCase().includes(term) ||
                           (k.justificacion || '').toLowerCase().includes(term) ||
-                          (k.responsable || '').toLowerCase().includes(term);
-      return matchSede && matchSearch;
+                          opName.toLowerCase().includes(term) ||
+                          (k.tipo || '').toLowerCase().includes(term);
+      return matchSede && matchProd && matchOp && matchSearch;
     });
-  }, [kardex, filterSede, searchTerm]);
+  }, [kardex, filterSede, kardexProdFilter, kardexOperadorFilter, searchTerm]);
 
   // 3. Filtrado de Canjes
   const filteredCanjes = useMemo(() => {
@@ -96,51 +123,6 @@ export const HistorialGlobalView = () => {
       return matchSede && matchSearch;
     });
   }, [canjesAuditados, filterSede, searchTerm]);
-
-  // ANULAR / BORRAR MOVIMIENTO KARDEX (Dueño 👑)
-  const handleDeleteKardex = async (item) => {
-    if (!isDueno) return;
-    if (!window.confirm(`¿Estás seguro de eliminar este registro de Kardex de "${item.productoNombre}" (${item.cantidad} un.)?\n\nNota: Si deseas reponer o ajustar el stock real, hazlo desde la pestaña de Inventario.`)) {
-      return;
-    }
-    try {
-      await deleteDoc(doc(collections.kardex, item.id));
-      showToast('Registro de Kardex eliminado', 'success');
-    } catch (err) {
-      console.error('Error al eliminar kardex:', err);
-      showToast('Error: ' + err.message, 'error');
-    }
-  };
-
-  // EDITAR MOVIMIENTO KARDEX (Dueño 👑)
-  const handleOpenEditKardex = (item) => {
-    if (!isDueno) return;
-    setEditingKardex(item);
-    setEditKardexMotivo(item.motivo || '');
-    setEditKardexJustificacion(item.justificacion || '');
-    setEditKardexResponsable(item.responsable || '');
-  };
-
-  const handleSaveEditKardex = async (e) => {
-    e.preventDefault();
-    if (!editingKardex) return;
-    try {
-      const kardexRef = doc(collections.kardex, editingKardex.id);
-      await updateDoc(kardexRef, {
-        motivo: editKardexMotivo,
-        justificacion: editKardexJustificacion.trim(),
-        responsable: editKardexResponsable.trim() || editingKardex.responsable,
-        editadoPor: perfil.nombre,
-        fechaEdicion: new Date().toISOString(),
-        updatedAt: serverTimestamp()
-      });
-      showToast('Movimiento de inventario actualizado', 'success');
-      setEditingKardex(null);
-    } catch (err) {
-      console.error('Error al editar kardex:', err);
-      showToast('Error: ' + err.message, 'error');
-    }
-  };
 
   // REVERTIR CANJE DE FIDELIDAD (Dueño 👑)
   const handleRevertirCanje = async (canje) => {
@@ -173,6 +155,8 @@ export const HistorialGlobalView = () => {
       showToast('Error: ' + err.message, 'error');
     }
   };
+
+  if (!isDueno) return null;
 
   return (
     <div className="pb-28 max-w-7xl mx-auto px-4 pt-4 space-y-6">
@@ -352,105 +336,156 @@ export const HistorialGlobalView = () => {
         </div>
       )}
 
-      {/* 3. KARDEX & INVENTARIO */}
+      {/* 3. KARDEX & INVENTARIO (Bitácora inmutable de stock) */}
       {activeSubTab === 'kardex' && (
         <div className="space-y-4">
-          <div className="bg-white rounded-2xl p-4 border border-pink-100 shadow-sm flex flex-col sm:flex-row gap-3 items-center justify-between">
-            <div className="relative w-full sm:w-80">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Buscar por producto, motivo o responsable..."
-                className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-brand-500"
-              />
+          <div className="bg-white rounded-2xl p-4 border border-pink-100 shadow-sm space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Buscar por producto, motivo o empleado..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-brand-500"
+                />
+              </div>
+
+              <select
+                value={kardexProdFilter}
+                onChange={(e) => setKardexProdFilter(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 focus:outline-none focus:border-brand-500"
+              >
+                <option value="TODOS">Todos los productos ({kardexProductosOptions.length})</option>
+                {kardexProductosOptions.map((pName) => (
+                  <option key={pName} value={pName}>{pName}</option>
+                ))}
+              </select>
+
+              <select
+                value={kardexOperadorFilter}
+                onChange={(e) => setKardexOperadorFilter(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 focus:outline-none focus:border-brand-500"
+              >
+                <option value="TODOS">Todos los empleados ({kardexOperadoresOptions.length})</option>
+                {kardexOperadoresOptions.map((op) => (
+                  <option key={op} value={op}>👤 {op}</option>
+                ))}
+              </select>
             </div>
-            <span className="text-xs text-slate-500 font-medium self-end sm:self-auto">
-              Mostrando {filteredKardex.length} registros de Kardex
-            </span>
+
+            <div className="flex items-center justify-between text-[11px] text-slate-500">
+              <span>Mostrando <strong>{filteredKardex.length}</strong> movimientos auditados de inventario</span>
+              {(kardexProdFilter !== 'TODOS' || kardexOperadorFilter !== 'TODOS' || searchTerm) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setKardexProdFilter('TODOS');
+                    setKardexOperadorFilter('TODOS');
+                    setSearchTerm('');
+                  }}
+                  className="text-brand-700 font-bold hover:underline"
+                >
+                  Limpiar filtros
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="bg-white rounded-3xl border border-pink-100 shadow-sm overflow-hidden">
             <div className="divide-y divide-slate-100">
               {filteredKardex.length === 0 ? (
                 <div className="p-10 text-center text-slate-400 text-xs">
-                  No hay movimientos de kardex registrados
+                  No hay movimientos de kardex registrados con los filtros seleccionados
                 </div>
               ) : (
                 filteredKardex.map(item => {
-                  const isIngreso = item.tipo === 'INGRESO';
-                  const isMerma = item.tipo === 'MERMA';
+                  const rawDiff = item.diferencia !== undefined && item.diferencia !== null
+                    ? Number(item.diferencia)
+                    : Number(item.cantidad || 0);
+                  const isPositive = rawDiff > 0 || item.tipo === 'INGRESO' || item.tipo === 'INGRESO_STOCK' || item.tipo === 'ANULACION';
+                  const signedDiff = rawDiff > 0
+                    ? `+${rawDiff}`
+                    : rawDiff < 0
+                    ? `${rawDiff}`
+                    : isPositive
+                    ? `+${Math.abs(Number(item.cantidad || 0))}`
+                    : `-${Math.abs(Number(item.cantidad || 0))}`;
+                  const operador = item.operadorNombre || item.responsable || 'Colaborador';
+                  const sedeLabel = item.sede === 'VE' ? 'Villa España' : 'Buenos Aires';
+                  const hasStockRange = item.stockAntes !== undefined && item.stockDespues !== undefined;
+                  const accionVerbo =
+                    item.tipo === 'VENTA'
+                      ? 'descontó (venta)'
+                      : item.tipo === 'ANULACION'
+                      ? 'repuso (anulación)'
+                      : isPositive
+                      ? 'añadió'
+                      : 'retiró';
+                  const fechaFmt = item.fecha
+                    ? new Date(item.fecha).toLocaleString('es-PE', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        year: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit'
+                      })
+                    : 'Hoy';
 
                   return (
                     <div key={item.id} className="p-4 hover:bg-slate-50/70 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                       <div className="flex items-start gap-3">
                         <div className={`w-9 h-9 rounded-2xl flex items-center justify-center text-base flex-shrink-0 ${
-                          isIngreso ? 'bg-emerald-100 text-emerald-800' :
-                          isMerma ? 'bg-rose-100 text-rose-700' :
-                          'bg-blue-100 text-blue-700'
+                          isPositive
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : item.tipo === 'VENTA'
+                            ? 'bg-blue-100 text-blue-700'
+                            : 'bg-rose-100 text-rose-700'
                         }`}>
-                          {isIngreso ? '📥' : isMerma ? '🗑️' : '🛒'}
+                          {item.tipo === 'VENTA' ? '🛒' : item.tipo === 'ANULACION' ? '↩️' : isPositive ? '📥' : '📤'}
                         </div>
 
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-slate-900 text-sm">
-                              {item.productoNombre}
-                            </span>
-                            <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
-                              isIngreso ? 'bg-emerald-100 text-emerald-800' :
-                              isMerma ? 'bg-rose-100 text-rose-700' :
-                              'bg-blue-100 text-blue-800'
+                        <div className="min-w-0">
+                          <p className="text-xs sm:text-sm text-slate-800 leading-snug">
+                            <span className="font-extrabold text-slate-900">{operador}</span>{' '}
+                            <span className="text-slate-600">{accionVerbo}</span>{' '}
+                            <span className={`font-mono font-black px-1.5 py-0.5 rounded-md ${
+                              isPositive ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
                             }`}>
-                              {item.tipo}
-                            </span>
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
-                              {item.sede === 'VE' ? 'Villa España' : 'Buenos Aires'}
-                            </span>
-                          </div>
-
-                          <p className="text-xs text-slate-600 mt-0.5">
-                            Motivo: <span className="font-semibold">{item.motivo}</span>
-                            {item.justificacion && ` — "${item.justificacion}"`}
+                              {signedDiff}
+                            </span>{' '}
+                            <span className="text-slate-600">a</span>{' '}
+                            <span className="font-extrabold text-slate-900">{item.productoNombre}</span>
+                            {hasStockRange && (
+                              <span className="ml-1.5 font-mono text-[11px] font-bold text-slate-500">
+                                ({item.stockAntes} → {item.stockDespues})
+                              </span>
+                            )}
                           </p>
 
-                          <div className="flex items-center gap-3 text-[11px] text-slate-400 mt-1">
-                            <span>👤 {item.responsable || 'Colaborador'}</span>
-                            <span>•</span>
-                            <span>📅 {item.fecha ? new Date(item.fecha).toLocaleString('es-PE') : 'Hoy'}</span>
+                          <div className="flex items-center gap-2 text-[11px] text-slate-500 mt-1 flex-wrap">
+                            <span className="font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                              Sede: {sedeLabel}
+                            </span>
+                            {item.motivo && (
+                              <span>• Motivo: <strong className="text-slate-700">{item.motivo}</strong></span>
+                            )}
+                            <span>• {fechaFmt}</span>
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between sm:justify-end gap-4 self-end sm:self-auto">
-                        <div className="text-right">
-                          <span className={`text-base font-extrabold font-mono ${
-                            isIngreso ? 'text-emerald-700' : 'text-slate-800'
-                          }`}>
-                            {isIngreso ? '+' : '-'}{item.cantidad} un.
-                          </span>
-                        </div>
+                      <div className="flex items-center justify-between sm:justify-end gap-3 self-end sm:self-auto shrink-0">
+                        <span className={`text-base font-extrabold font-mono ${
+                          isPositive ? 'text-emerald-700' : 'text-rose-600'
+                        }`}>
+                          {signedDiff} un.
+                        </span>
 
-                        {/* ACCIONES EXCLUSIVAS DEL DUEÑO 👑 */}
-                        {isDueno && (
-                          <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200">
-                            <button
-                              onClick={() => handleOpenEditKardex(item)}
-                              title="Editar registro de Kardex (Solo Dueño)"
-                              className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 transition-colors"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={() => handleDeleteKardex(item)}
-                              title="Eliminar registro de Kardex (Solo Dueño)"
-                              className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        )}
+                        <span className="text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-100 text-slate-500 border border-slate-200">
+                          🔒 Inmutable
+                        </span>
                       </div>
                     </div>
                   );
@@ -540,71 +575,6 @@ export const HistorialGlobalView = () => {
                 ))
               )}
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Editar Kardex (Solo Dueño 👑) */}
-      {editingKardex && (
-        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 shadow-2xl border border-pink-100 w-full max-w-sm">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="font-serif font-bold text-lg text-slate-900 flex items-center gap-2">
-                <Crown className="w-4 h-4 text-gold-500" />
-                <span>Editar Movimiento Kardex</span>
-              </h3>
-              <button onClick={() => setEditingKardex(null)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveEditKardex} className="space-y-3.5 text-xs">
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Producto</label>
-                <input
-                  type="text"
-                  disabled
-                  value={editingKardex.productoNombre}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-100 text-slate-500 font-bold"
-                />
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Motivo</label>
-                <input
-                  type="text"
-                  value={editKardexMotivo}
-                  onChange={(e) => setEditKardexMotivo(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500"
-                />
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Justificación</label>
-                <textarea
-                  value={editKardexJustificacion}
-                  onChange={(e) => setEditKardexJustificacion(e.target.value)}
-                  rows={2}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500"
-                />
-              </div>
-
-              <div className="flex gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingKardex(null)}
-                  className="flex-1 py-2 rounded-xl border border-slate-200 text-slate-600 font-bold hover:bg-slate-50"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 py-2 rounded-xl bg-brand-700 hover:bg-brand-800 text-white font-bold shadow-md shadow-brand-700/20"
-                >
-                  Guardar
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}

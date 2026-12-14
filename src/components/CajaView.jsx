@@ -225,11 +225,12 @@ export const CajaView = () => {
     return round2(inicial + ventasEfectivo + totalIngresos - totalEgresos);
   }, [sesionCaja, ventasEfectivo, totalIngresos, totalEgresos]);
 
-  // Filtrado de Bitácora / Historial Inmutable
+  // Filtrado de Bitácora / Historial Inmutable (empleados restringidos solo a su sede)
+  const effectiveAuditSede = isDueno ? auditSedeFilter : sede;
   const filteredBitacora = useMemo(() => {
     const needle = auditSearch.trim().toLowerCase();
     return movimientosCaja.filter((mov) => {
-      const matchSede = auditSedeFilter === 'TODAS' || mov.sede === auditSedeFilter;
+      const matchSede = effectiveAuditSede === 'TODAS' || mov.sede === effectiveAuditSede;
       const matchFecha = !auditFechaFilter || toLimaDate(mov.fecha) === auditFechaFilter;
 
       let matchTipo = true;
@@ -259,7 +260,7 @@ export const CajaView = () => {
 
       return matchSede && matchFecha && matchTipo && matchSearch;
     });
-  }, [movimientosCaja, auditSedeFilter, auditFechaFilter, auditTipoFilter, auditSearch]);
+  }, [movimientosCaja, effectiveAuditSede, auditFechaFilter, auditTipoFilter, auditSearch]);
 
   // 1. Abrir Turno de Caja (sesiones_caja + movimiento inmutable APERTURA)
   const handleApertura = async (e) => {
@@ -841,28 +842,35 @@ export const CajaView = () => {
                 />
               </div>
 
-              {/* Filtro por Sede */}
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                <Store className="w-4 h-4 text-slate-400 shrink-0" />
-                {[
-                  { id: 'TODAS', label: 'Todas' },
-                  { id: 'BA', label: 'Buenos Aires' },
-                  { id: 'VE', label: 'Villa España' }
-                ].map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => setAuditSedeFilter(s.id)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
-                      auditSedeFilter === s.id
-                        ? 'bg-slate-900 text-white shadow-xs'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
+              {/* Filtro por Sede (Solo Dueño) */}
+              {isDueno ? (
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  <Store className="w-4 h-4 text-slate-400 shrink-0" />
+                  {[
+                    { id: 'TODAS', label: 'Todas' },
+                    { id: 'BA', label: 'Buenos Aires' },
+                    { id: 'VE', label: 'Villa España' }
+                  ].map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => setAuditSedeFilter(s.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
+                        auditSedeFilter === s.id
+                          ? 'bg-slate-900 text-white shadow-xs'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold">
+                  <Store className="w-3.5 h-3.5 text-brand-700 shrink-0" />
+                  <span>Sede: {sede === 'VE' ? 'Villa España' : 'Buenos Aires'}</span>
+                </div>
+              )}
 
               {/* Filtro por Fecha */}
               <div className="flex items-center gap-1.5">

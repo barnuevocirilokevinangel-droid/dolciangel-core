@@ -43,7 +43,7 @@ import {
 } from 'lucide-react';
 
 export const KardexView = () => {
-  const { sede, perfil, productos, kardex, showToast } = useApp();
+  const { sede, perfil, productos, kardex, adjustProductStock, showToast } = useApp();
 
   // Selector de Tabs Principal: 'stock' (por defecto) | 'kardex'
   const [inventoryTab, setInventoryTab] = useState('stock');
@@ -128,36 +128,54 @@ export const KardexView = () => {
 
       const ba = getProductStock(p, 'BA');
       const ve = getProductStock(p, 'VE');
+      const ownStock = sede === 'VE' ? ve : ba;
 
       let matchStatus = true;
-      if (stockStatusFilter === 'agotado_ba') {
-        matchStatus = ba <= 0;
-      } else if (stockStatusFilter === 'agotado_ve') {
-        matchStatus = ve <= 0;
-      } else if (stockStatusFilter === 'agotado_cualquiera') {
-        matchStatus = ba <= 0 || ve <= 0;
-      } else if (stockStatusFilter === 'con_stock') {
-        matchStatus = ba > 0 && ve > 0;
+      if (isDueno) {
+        if (stockStatusFilter === 'agotado_ba') {
+          matchStatus = ba <= 0;
+        } else if (stockStatusFilter === 'agotado_ve') {
+          matchStatus = ve <= 0;
+        } else if (stockStatusFilter === 'agotado_cualquiera') {
+          matchStatus = ba <= 0 || ve <= 0;
+        } else if (stockStatusFilter === 'con_stock') {
+          matchStatus = ba > 0 && ve > 0;
+        }
+      } else {
+        if (stockStatusFilter === 'con_stock') {
+          matchStatus = ownStock > 0;
+        } else if (stockStatusFilter === 'agotado') {
+          matchStatus = ownStock <= 0;
+        }
       }
 
       const isVisibleBA = isVisibleInSede(p, 'BA');
       const isVisibleVE = isVisibleInSede(p, 'VE');
+      const isVisibleOwn = sede === 'VE' ? isVisibleVE : isVisibleBA;
       let matchPos = true;
-      if (posVisibilityFilter === 'activos_ba') {
-        matchPos = isVisibleBA;
-      } else if (posVisibilityFilter === 'activos_ve') {
-        matchPos = isVisibleVE;
-      } else if (posVisibilityFilter === 'ocultos_pos') {
-        matchPos = !isVisibleBA || !isVisibleVE;
+      if (isDueno) {
+        if (posVisibilityFilter === 'activos_ba') {
+          matchPos = isVisibleBA;
+        } else if (posVisibilityFilter === 'activos_ve') {
+          matchPos = isVisibleVE;
+        } else if (posVisibilityFilter === 'ocultos_pos') {
+          matchPos = !isVisibleBA || !isVisibleVE;
+        }
+      } else {
+        if (posVisibilityFilter === 'activos_pos') {
+          matchPos = isVisibleOwn;
+        } else if (posVisibilityFilter === 'ocultos_pos') {
+          matchPos = !isVisibleOwn;
+        }
       }
 
       return matchSearch && matchCategory && matchStatus && matchPos;
     });
-  }, [productos, stockSearch, stockCategory, stockStatusFilter, posVisibilityFilter]);
+  }, [productos, stockSearch, stockCategory, stockStatusFilter, posVisibilityFilter, isDueno, sede]);
 
-  // Toggle rápido independiente de visibilidad en POS por sede ('BA' | 'VE')
+  // Toggle rápido independiente de visibilidad en POS por sede ('BA' | 'VE') — solo Dueño
   const handleToggleVisiblePOS = async (prod, targetSede) => {
-    if (!prod?.id || !targetSede) return;
+    if (!isDueno || !prod?.id || !targetSede) return;
     const toggleKey = `${prod.id}_${targetSede}`;
     if (togglingPosId === toggleKey) return;
 
@@ -206,80 +224,43 @@ export const KardexView = () => {
     setQuickMotivo('Conteo físico y cuadre de inventario');
   };
 
-  // 2. Guardar Ajuste Rápido de Stock en Firestore (Actualiza ambas sedes y audita en Kardex)
+  // 2. Guardar Ajuste Rápido de Stock en Firestore (validado por rol/sede y auditado en Kardex inmutable)
   const handleSaveQuickStock = async (e) => {
     e.preventDefault();
     if (!editingStockProd) return;
 
-    const valBA = parseInt(quickStockBA, 10);
-    const valVE = parseInt(quickStockVE, 10);
+    const payload = {
+      motivo: quickMotivo.trim() || 'Conteo físico y cuadre de inventario'
+    };
 
-    if (isNaN(valBA) || valBA < 0 || isNaN(valVE) || valVE < 0) {
-      showToast('Ingresa números válidos (0 o mayores) para ambas sedes', 'error');
-      return;
+    if (isDueno) {
+      const valBA = parseInt(quickStockBA, 10);
+      const valVE = parseInt(quickStockVE, 10);
+      if (isNaN(valBA) || valBA < 0 || isNaN(valVE) || valVE < 0) {
+        showToast('Ingresa números válidos (0 o mayores) para ambas sedes', 'error');
+        return;
+      }
+      payload.stockBA = valBA;
+      payload.stockVE = valVE;
+    } else if (sede === 'VE') {
+      const valVE = parseInt(quickStockVE, 10);
+      if (isNaN(valVE) || valVE < 0) {
+        showToast('Ingresa un número válido (0 o mayor) para Villa España', 'error');
+        return;
+      }
+      payload.stockVE = valVE;
+    } else {
+      const valBA = parseInt(quickStockBA, 10);
+      if (isNaN(valBA) || valBA < 0) {
+        showToast('Ingresa un número válido (0 o mayor) para Buenos Aires', 'error');
+        return;
+      }
+      payload.stockBA = valBA;
     }
 
     setIsSavingStock(true);
     try {
-      const currentBA = getProductStock(editingStockProd, 'BA');
-      const currentVE = getProductStock(editingStockProd, 'VE');
-      const deltaBA = valBA - currentBA;
-      const deltaVE = valVE - currentVE;
-
-      const batch = writeBatch(db);
-      const prodRef = doc(collections.productos, editingStockProd.id);
-
-      batch.update(prodRef, {
-        stock_BA: valBA,
-        stock_VE: valVE,
-        stock: {
-          buenosAires: valBA,
-          villaEspana: valVE
-        },
-        updatedAt: serverTimestamp()
-      });
-
-      // Si hubo cambio en Buenos Aires, registrar movimiento de auditoría en Kardex
-      if (deltaBA !== 0) {
-        const kIdBA = `K-AJUSTE-BA-${Date.now()}`;
-        const kRefBA = doc(collections.kardex, kIdBA);
-        batch.set(kRefBA, {
-          id: kIdBA,
-          fecha: new Date().toISOString(),
-          timestamp: serverTimestamp(),
-          sede: 'BA',
-          tipo: deltaBA > 0 ? 'INGRESO' : 'MERMA',
-          productoId: editingStockProd.id,
-          productoNombre: editingStockProd.nombre,
-          cantidad: deltaBA,
-          motivo: quickMotivo.trim() || 'Ajuste rápido de inventario',
-          justificacion: `Ajuste manual de stock de ${currentBA} a ${valBA} unidades en Buenos Aires`,
-          responsable: perfil?.nombre || 'Administración',
-          origen: 'Ajuste de Inventario Consolidado'
-        });
-      }
-
-      // Si hubo cambio en Villa España, registrar movimiento de auditoría en Kardex
-      if (deltaVE !== 0) {
-        const kIdVE = `K-AJUSTE-VE-${Date.now() + 1}`;
-        const kRefVE = doc(collections.kardex, kIdVE);
-        batch.set(kRefVE, {
-          id: kIdVE,
-          fecha: new Date().toISOString(),
-          timestamp: serverTimestamp(),
-          sede: 'VE',
-          tipo: deltaVE > 0 ? 'INGRESO' : 'MERMA',
-          productoId: editingStockProd.id,
-          productoNombre: editingStockProd.nombre,
-          cantidad: deltaVE,
-          motivo: quickMotivo.trim() || 'Ajuste rápido de inventario',
-          justificacion: `Ajuste manual de stock de ${currentVE} a ${valVE} unidades en Villa España`,
-          responsable: perfil?.nombre || 'Administración',
-          origen: 'Ajuste de Inventario Consolidado'
-        });
-      }
-
-      await batch.commit();
+      await adjustProductStock(editingStockProd, payload);
       showToast(`Stock de "${editingStockProd.nombre}" actualizado correctamente`, 'success');
       setEditingStockProd(null);
     } catch (err) {
@@ -329,13 +310,19 @@ export const KardexView = () => {
           fecha: new Date().toISOString(),
           timestamp: serverTimestamp(),
           sede,
-          tipo: 'MERMA',
+          tipo: 'RETIRO_STOCK',
+          subtipo: 'MERMA',
           productoId: prod.id,
           productoNombre: prod.nombre,
+          stockAntes: currentStock,
+          stockDespues: newStock,
+          diferencia: -deltaAplicado,
           cantidad: -deltaAplicado,
           motivo: motivoMerma,
           justificacion: justificacionMerma.trim(),
-          responsable: perfil.nombre,
+          operadorNombre: perfil?.nombre || 'Colaborador',
+          operadorRol: perfil?.rol || 'Colaborador',
+          responsable: perfil?.nombre || 'Colaborador',
           origen: 'Registro Manual de Pérdida'
         });
 
@@ -395,13 +382,19 @@ export const KardexView = () => {
           fecha: new Date().toISOString(),
           timestamp: serverTimestamp(),
           sede,
-          tipo: 'INGRESO',
+          tipo: 'INGRESO_STOCK',
+          subtipo: 'INGRESO',
           productoId: prod.id,
           productoNombre: prod.nombre,
+          stockAntes: currentStock,
+          stockDespues: newStock,
+          diferencia: cant,
           cantidad: cant,
           motivo: `Ingreso: ${origenIngreso}`,
           justificacion: `Abastecimiento desde ${origenIngreso}`,
-          responsable: perfil.nombre,
+          operadorNombre: perfil?.nombre || 'Colaborador',
+          operadorRol: perfil?.rol || 'Colaborador',
+          responsable: perfil?.nombre || 'Colaborador',
           origen: origenIngreso
         });
 
@@ -586,36 +579,44 @@ export const KardexView = () => {
       {/* ============================================================== */}
       {inventoryTab === 'stock' && (
         <div className="space-y-6 animate-fadeIn">
-          {/* Tarjetas KPI de Resumen de Inventario */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          {/* Tarjetas KPI de Resumen de Inventario (Aisladas por sede para empleados) */}
+          <div className={`grid gap-3 ${isDueno ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-3'}`}>
             <div className="bg-white p-4 rounded-2xl border border-pink-100 shadow-sm">
               <span className="text-[10px] font-bold text-slate-400 uppercase block">Total Catálogo</span>
               <span className="text-xl font-extrabold text-slate-800 mt-1 block">{stockStats.totalItems} ítems</span>
             </div>
 
-            <div className="bg-white p-4 rounded-2xl border border-emerald-100 shadow-sm">
-              <span className="text-[10px] font-bold text-emerald-600 uppercase block">Stock Buenos Aires</span>
-              <span className="text-xl font-extrabold text-emerald-700 mt-1 block">{stockStats.totalUnitsBA} unids</span>
-            </div>
+            {(isDueno || sede === 'BA') && (
+              <div className="bg-white p-4 rounded-2xl border border-emerald-100 shadow-sm">
+                <span className="text-[10px] font-bold text-emerald-600 uppercase block">Stock Buenos Aires</span>
+                <span className="text-xl font-extrabold text-emerald-700 mt-1 block">{stockStats.totalUnitsBA} unids</span>
+              </div>
+            )}
 
-            <div className="bg-white p-4 rounded-2xl border border-blue-100 shadow-sm">
-              <span className="text-[10px] font-bold text-blue-600 uppercase block">Stock Villa España</span>
-              <span className="text-xl font-extrabold text-blue-700 mt-1 block">{stockStats.totalUnitsVE} unids</span>
-            </div>
+            {(isDueno || sede === 'VE') && (
+              <div className="bg-white p-4 rounded-2xl border border-blue-100 shadow-sm">
+                <span className="text-[10px] font-bold text-blue-600 uppercase block">Stock Villa España</span>
+                <span className="text-xl font-extrabold text-blue-700 mt-1 block">{stockStats.totalUnitsVE} unids</span>
+              </div>
+            )}
 
-            <div className="bg-white p-4 rounded-2xl border border-rose-100 shadow-sm">
-              <span className="text-[10px] font-bold text-rose-500 uppercase block">Agotados B. Aires</span>
-              <span className={`text-xl font-extrabold mt-1 block ${stockStats.agotadosBA > 0 ? 'text-rose-600' : 'text-slate-700'}`}>
-                {stockStats.agotadosBA} prods
-              </span>
-            </div>
+            {(isDueno || sede === 'BA') && (
+              <div className="bg-white p-4 rounded-2xl border border-rose-100 shadow-sm">
+                <span className="text-[10px] font-bold text-rose-500 uppercase block">Agotados B. Aires</span>
+                <span className={`text-xl font-extrabold mt-1 block ${stockStats.agotadosBA > 0 ? 'text-rose-600' : 'text-slate-700'}`}>
+                  {stockStats.agotadosBA} prods
+                </span>
+              </div>
+            )}
 
-            <div className="bg-white p-4 rounded-2xl border border-rose-100 shadow-sm">
-              <span className="text-[10px] font-bold text-rose-500 uppercase block">Agotados V. España</span>
-              <span className={`text-xl font-extrabold mt-1 block ${stockStats.agotadosVE > 0 ? 'text-rose-600' : 'text-slate-700'}`}>
-                {stockStats.agotadosVE} prods
-              </span>
-            </div>
+            {(isDueno || sede === 'VE') && (
+              <div className="bg-white p-4 rounded-2xl border border-rose-100 shadow-sm">
+                <span className="text-[10px] font-bold text-rose-500 uppercase block">Agotados V. España</span>
+                <span className={`text-xl font-extrabold mt-1 block ${stockStats.agotadosVE > 0 ? 'text-rose-600' : 'text-slate-700'}`}>
+                  {stockStats.agotadosVE} prods
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Barra de Filtros y Búsqueda para Stock Actual */}
@@ -632,14 +633,21 @@ export const KardexView = () => {
                 />
               </div>
 
-              {/* Filtro rápido por estado de stock */}
+              {/* Filtro rápido por estado de stock (Aislado por sede para empleados) */}
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar w-full sm:w-auto">
-                {[
-                  { id: 'todos', label: 'Todos' },
-                  { id: 'con_stock', label: 'Con Stock en Ambas' },
-                  { id: 'agotado_ba', label: 'Agotados en BA' },
-                  { id: 'agotado_ve', label: 'Agotados en VE' },
-                ].map((f) => (
+                {(isDueno
+                  ? [
+                      { id: 'todos', label: 'Todos' },
+                      { id: 'con_stock', label: 'Con Stock en Ambas' },
+                      { id: 'agotado_ba', label: 'Agotados en BA' },
+                      { id: 'agotado_ve', label: 'Agotados en VE' },
+                    ]
+                  : [
+                      { id: 'todos', label: 'Todos' },
+                      { id: 'con_stock', label: 'Con Stock' },
+                      { id: 'agotado', label: 'Agotados' },
+                    ]
+                ).map((f) => (
                   <button
                     key={f.id}
                     onClick={() => setStockStatusFilter(f.id)}
@@ -660,12 +668,19 @@ export const KardexView = () => {
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mr-1 whitespace-nowrap">
                 Visibilidad POS:
               </span>
-              {[
-                { id: 'todos', label: 'Todos' },
-                { id: 'activos_ba', label: 'Activos en BA' },
-                { id: 'activos_ve', label: 'Activos en VE' },
-                { id: 'ocultos_pos', label: 'Ocultos' },
-              ].map((pf) => (
+              {(isDueno
+                ? [
+                    { id: 'todos', label: 'Todos' },
+                    { id: 'activos_ba', label: 'Activos en BA' },
+                    { id: 'activos_ve', label: 'Activos en VE' },
+                    { id: 'ocultos_pos', label: 'Ocultos' },
+                  ]
+                : [
+                    { id: 'todos', label: 'Todos' },
+                    { id: 'activos_pos', label: 'Activos en POS' },
+                    { id: 'ocultos_pos', label: 'Ocultos' },
+                  ]
+              ).map((pf) => (
                 <button
                   key={pf.id}
                   type="button"
@@ -678,7 +693,7 @@ export const KardexView = () => {
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                   }`}
                 >
-                  {(pf.id === 'activos_ba' || pf.id === 'activos_ve') && <Eye className="w-3 h-3" />}
+                  {(pf.id === 'activos_ba' || pf.id === 'activos_ve' || pf.id === 'activos_pos') && <Eye className="w-3 h-3" />}
                   {pf.id === 'ocultos_pos' && <EyeOff className="w-3 h-3" />}
                   <span>{pf.label}</span>
                 </button>
@@ -722,7 +737,9 @@ export const KardexView = () => {
                 <span>Inventario Físico Actual ({filteredStockProducts.length} productos)</span>
               </h3>
               <span className="text-xs text-slate-500 hidden sm:inline">
-                Sedes: Buenos Aires (BA) • Villa España (VE)
+                {isDueno
+                  ? 'Sedes: Buenos Aires (BA) • Villa España (VE)'
+                  : `Sede asignada: ${sede === 'VE' ? 'Villa España (VE)' : 'Buenos Aires (BA)'}`}
               </span>
             </div>
 
@@ -741,63 +758,88 @@ export const KardexView = () => {
                   const precioVE = getProductPrice(prod, 'VE');
                   const isVisibleBA = isVisibleInSede(prod, 'BA');
                   const isVisibleVE = isVisibleInSede(prod, 'VE');
-                  const hiddenBoth = !isVisibleBA && !isVisibleVE;
+                  const isVisibleOwn = sede === 'VE' ? isVisibleVE : isVisibleBA;
+                  const hiddenCard = isDueno ? (!isVisibleBA && !isVisibleVE) : !isVisibleOwn;
                   const isTogglingBA = togglingPosId === `${prod.id}_BA`;
                   const isTogglingVE = togglingPosId === `${prod.id}_VE`;
 
                   return (
-                    <div key={prod.id} className={`p-3.5 space-y-2.5 transition-opacity ${hiddenBoth ? 'opacity-65 bg-slate-50/80' : ''}`}>
+                    <div key={prod.id} className={`p-3.5 space-y-2.5 transition-opacity ${hiddenCard ? 'opacity-65 bg-slate-50/80' : ''}`}>
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-extrabold text-sm text-slate-900 leading-tight">
                               {prod.nombre}
                             </span>
-                            {hiddenBoth ? (
+                            {isDueno ? (
+                              !isVisibleBA && !isVisibleVE ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-black uppercase">
+                                  <EyeOff className="w-2.5 h-2.5" />
+                                  Oculto BA/VE
+                                </span>
+                              ) : (!isVisibleBA || !isVisibleVE) && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-black uppercase">
+                                  <EyeOff className="w-2.5 h-2.5" />
+                                  {!isVisibleBA ? 'Oculto BA' : 'Oculto VE'}
+                                </span>
+                              )
+                            ) : !isVisibleOwn && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-black uppercase">
                                 <EyeOff className="w-2.5 h-2.5" />
-                                Oculto BA/VE
-                              </span>
-                            ) : (!isVisibleBA || !isVisibleVE) && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-black uppercase">
-                                <EyeOff className="w-2.5 h-2.5" />
-                                {!isVisibleBA ? 'Oculto BA' : 'Oculto VE'}
+                                Oculto en POS
                               </span>
                             )}
                           </div>
                           <span className="text-[11px] text-slate-500 font-semibold block mt-0.5">
-                            {prod.categoria || 'General'} • BA: S/ {precioBA.toFixed(2)} | VE: S/ {precioVE.toFixed(2)}
+                            {isDueno
+                              ? `${prod.categoria || 'General'} • BA: S/ ${precioBA.toFixed(2)} | VE: S/ ${precioVE.toFixed(2)}`
+                              : `${prod.categoria || 'General'} • S/ ${(sede === 'VE' ? precioVE : precioBA).toFixed(2)}`}
                           </span>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            disabled={isTogglingBA}
-                            onClick={() => handleToggleVisiblePOS(prod, 'BA')}
-                            title={isVisibleBA ? 'Ocultar en POS Buenos Aires' : 'Mostrar en POS Buenos Aires'}
-                            className={`px-2 py-2 rounded-xl border font-extrabold text-[11px] flex items-center gap-1 transition-all active:scale-95 disabled:opacity-50 ${
-                              isVisibleBA
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
-                                : 'bg-slate-100 text-slate-400 border-slate-200 hover:bg-slate-200'
-                            }`}
-                          >
-                            {isVisibleBA ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                            <span>BA</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isTogglingVE}
-                            onClick={() => handleToggleVisiblePOS(prod, 'VE')}
-                            title={isVisibleVE ? 'Ocultar en POS Villa España' : 'Mostrar en POS Villa España'}
-                            className={`px-2 py-2 rounded-xl border font-extrabold text-[11px] flex items-center gap-1 transition-all active:scale-95 disabled:opacity-50 ${
-                              isVisibleVE
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
-                                : 'bg-slate-100 text-slate-400 border-slate-200 hover:bg-slate-200'
-                            }`}
-                          >
-                            {isVisibleVE ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                            <span>VE</span>
-                          </button>
+                          {isDueno ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isTogglingBA}
+                                onClick={() => handleToggleVisiblePOS(prod, 'BA')}
+                                title={isVisibleBA ? 'Ocultar en POS Buenos Aires' : 'Mostrar en POS Buenos Aires'}
+                                className={`px-2 py-2 rounded-xl border font-extrabold text-[11px] flex items-center gap-1 transition-all active:scale-95 disabled:opacity-50 ${
+                                  isVisibleBA
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
+                                    : 'bg-slate-100 text-slate-400 border-slate-200 hover:bg-slate-200'
+                                }`}
+                              >
+                                {isVisibleBA ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                                <span>BA</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isTogglingVE}
+                                onClick={() => handleToggleVisiblePOS(prod, 'VE')}
+                                title={isVisibleVE ? 'Ocultar en POS Villa España' : 'Mostrar en POS Villa España'}
+                                className={`px-2 py-2 rounded-xl border font-extrabold text-[11px] flex items-center gap-1 transition-all active:scale-95 disabled:opacity-50 ${
+                                  isVisibleVE
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
+                                    : 'bg-slate-100 text-slate-400 border-slate-200 hover:bg-slate-200'
+                                }`}
+                              >
+                                {isVisibleVE ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                                <span>VE</span>
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className={`px-2 py-2 rounded-xl border font-extrabold text-[11px] flex items-center gap-1 ${
+                                isVisibleOwn
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-slate-100 text-slate-400 border-slate-200'
+                              }`}
+                            >
+                              {isVisibleOwn ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                              <span>{sede}</span>
+                            </span>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleOpenQuickStock(prod)}
@@ -809,27 +851,31 @@ export const KardexView = () => {
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2">
-                        <div
-                          className={`p-2 rounded-xl border flex items-center justify-between text-xs font-extrabold ${
-                            stockBA > 0
-                              ? 'bg-emerald-50/70 text-emerald-800 border-emerald-200'
-                              : 'bg-rose-50 text-rose-700 border-rose-200'
-                          }`}
-                        >
-                          <span>🏔️ B. Aires:</span>
-                          <span>{stockBA > 0 ? `${stockBA} un.` : 'AGOTADO (0)'}</span>
-                        </div>
-                        <div
-                          className={`p-2 rounded-xl border flex items-center justify-between text-xs font-extrabold ${
-                            stockVE > 0
-                              ? 'bg-blue-50/70 text-blue-800 border-blue-200'
-                              : 'bg-rose-50 text-rose-700 border-rose-200'
-                          }`}
-                        >
-                          <span>🏖️ V. España:</span>
-                          <span>{stockVE > 0 ? `${stockVE} un.` : 'AGOTADO (0)'}</span>
-                        </div>
+                      <div className={`grid gap-2 ${isDueno ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                        {(isDueno || sede === 'BA') && (
+                          <div
+                            className={`p-2 rounded-xl border flex items-center justify-between text-xs font-extrabold ${
+                              stockBA > 0
+                                ? 'bg-emerald-50/70 text-emerald-800 border-emerald-200'
+                                : 'bg-rose-50 text-rose-700 border-rose-200'
+                            }`}
+                          >
+                            <span>🏔️ B. Aires:</span>
+                            <span>{stockBA > 0 ? `${stockBA} un.` : 'AGOTADO (0)'}</span>
+                          </div>
+                        )}
+                        {(isDueno || sede === 'VE') && (
+                          <div
+                            className={`p-2 rounded-xl border flex items-center justify-between text-xs font-extrabold ${
+                              stockVE > 0
+                                ? 'bg-blue-50/70 text-blue-800 border-blue-200'
+                                : 'bg-rose-50 text-rose-700 border-rose-200'
+                            }`}
+                          >
+                            <span>🏖️ V. España:</span>
+                            <span>{stockVE > 0 ? `${stockVE} un.` : 'AGOTADO (0)'}</span>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -837,16 +883,22 @@ export const KardexView = () => {
               )}
             </div>
 
-            {/* VISTA TABLET/ESCRITORIO (md:): TABLA COMPLETA */}
+            {/* VISTA TABLET/ESCRITORIO (md:): TABLA COMPLETA (Aislada por sede para empleados) */}
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50/80 text-slate-500 uppercase tracking-wider font-bold border-b border-slate-200">
                   <tr>
                     <th className="py-3 px-4">Producto</th>
                     <th className="py-3 px-4">Categoría</th>
-                    <th className="py-3 px-4 text-center">Stock Buenos Aires</th>
-                    <th className="py-3 px-4 text-center">Stock Villa España</th>
-                    <th className="py-3 px-4 text-center">Precio BA / VE</th>
+                    {(isDueno || sede === 'BA') && (
+                      <th className="py-3 px-4 text-center">Stock Buenos Aires</th>
+                    )}
+                    {(isDueno || sede === 'VE') && (
+                      <th className="py-3 px-4 text-center">Stock Villa España</th>
+                    )}
+                    <th className="py-3 px-4 text-center">
+                      {isDueno ? 'Precio BA / VE' : `Precio (${sede})`}
+                    </th>
                     <th className="py-3 px-4 text-center">Visible en POS</th>
                     <th className="py-3 px-4 text-center">Ajuste Rápido</th>
                   </tr>
@@ -854,7 +906,7 @@ export const KardexView = () => {
                 <tbody className="divide-y divide-slate-100">
                   {filteredStockProducts.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-12 text-center text-slate-400">
+                      <td colSpan={isDueno ? 7 : 6} className="py-12 text-center text-slate-400">
                         <Package className="w-10 h-10 mx-auto text-slate-300 mb-2" />
                         <p className="font-semibold text-sm">No se encontraron productos</p>
                         <p className="text-xs text-slate-400 mt-1">Prueba cambiando los filtros de búsqueda o categoría</p>
@@ -868,12 +920,13 @@ export const KardexView = () => {
                       const precioVE = getProductPrice(prod, 'VE');
                       const isVisibleBA = isVisibleInSede(prod, 'BA');
                       const isVisibleVE = isVisibleInSede(prod, 'VE');
-                      const hiddenBoth = !isVisibleBA && !isVisibleVE;
+                      const isVisibleOwn = sede === 'VE' ? isVisibleVE : isVisibleBA;
+                      const hiddenRow = isDueno ? (!isVisibleBA && !isVisibleVE) : !isVisibleOwn;
                       const isTogglingBA = togglingPosId === `${prod.id}_BA`;
                       const isTogglingVE = togglingPosId === `${prod.id}_VE`;
 
                       return (
-                        <tr key={prod.id} className={`transition-all ${hiddenBoth ? 'opacity-60 bg-slate-50/70' : 'hover:bg-pink-50/20'}`}>
+                        <tr key={prod.id} className={`transition-all ${hiddenRow ? 'opacity-60 bg-slate-50/70' : 'hover:bg-pink-50/20'}`}>
                           {/* 1. Imagen y Nombre del producto */}
                           <td className="py-3 px-4">
                             <div className="flex items-center gap-3">
@@ -890,15 +943,22 @@ export const KardexView = () => {
                                   <span className="font-bold text-slate-900 text-sm leading-tight">
                                     {prod.nombre}
                                   </span>
-                                  {hiddenBoth ? (
+                                  {isDueno ? (
+                                    !isVisibleBA && !isVisibleVE ? (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-black uppercase">
+                                        <EyeOff className="w-2.5 h-2.5" />
+                                        Oculto BA/VE
+                                      </span>
+                                    ) : (!isVisibleBA || !isVisibleVE) && (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-black uppercase">
+                                        <EyeOff className="w-2.5 h-2.5" />
+                                        {!isVisibleBA ? 'Oculto BA' : 'Oculto VE'}
+                                      </span>
+                                    )
+                                  ) : !isVisibleOwn && (
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-black uppercase">
                                       <EyeOff className="w-2.5 h-2.5" />
-                                      Oculto BA/VE
-                                    </span>
-                                  ) : (!isVisibleBA || !isVisibleVE) && (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-black uppercase">
-                                      <EyeOff className="w-2.5 h-2.5" />
-                                      {!isVisibleBA ? 'Oculto BA' : 'Oculto VE'}
+                                      Oculto en POS
                                     </span>
                                   )}
                                 </div>
@@ -916,78 +976,102 @@ export const KardexView = () => {
                             </span>
                           </td>
 
-                          {/* 3. Stock Buenos Aires (Verde si > 0, Rojo si <= 0) */}
+                          {/* 3. Stock Buenos Aires (solo Dueño o empleado BA) */}
+                          {(isDueno || sede === 'BA') && (
+                            <td className="py-3 px-4 text-center">
+                              {stockBA > 0 ? (
+                                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-black shadow-xs">
+                                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                                  {stockBA} unids
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-xs font-black shadow-xs">
+                                  ⚠️ AGOTADO (0)
+                                </span>
+                              )}
+                            </td>
+                          )}
+
+                          {/* 4. Stock Villa España (solo Dueño o empleado VE) */}
+                          {(isDueno || sede === 'VE') && (
+                            <td className="py-3 px-4 text-center">
+                              {stockVE > 0 ? (
+                                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-black shadow-xs">
+                                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                                  {stockVE} unids
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-xs font-black shadow-xs">
+                                  ⚠️ AGOTADO (0)
+                                </span>
+                              )}
+                            </td>
+                          )}
+
+                          {/* 5. Precios (ambos para Dueño, solo su sede para empleado) */}
                           <td className="py-3 px-4 text-center">
-                            {stockBA > 0 ? (
-                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-black shadow-xs">
-                                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                                {stockBA} unids
-                              </span>
+                            {isDueno ? (
+                              <div className="text-xs">
+                                <span className="font-bold text-slate-800 block">
+                                  BA: S/ {precioBA.toFixed(2)}
+                                </span>
+                                <span className="text-slate-500 font-medium block text-[11px]">
+                                  VE: S/ {precioVE.toFixed(2)}
+                                </span>
+                              </div>
                             ) : (
-                              <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-xs font-black shadow-xs">
-                                ⚠️ AGOTADO (0)
+                              <span className="font-bold text-slate-800 text-xs">
+                                S/ {(sede === 'VE' ? precioVE : precioBA).toFixed(2)}
                               </span>
                             )}
                           </td>
 
-                          {/* 4. Stock Villa España (Verde si > 0, Rojo si <= 0) */}
+                          {/* 6. Visibilidad en POS (toggles BA/VE para Dueño, estado solo lectura para empleado) */}
                           <td className="py-3 px-4 text-center">
-                            {stockVE > 0 ? (
-                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-black shadow-xs">
-                                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                                {stockVE} unids
-                              </span>
+                            {isDueno ? (
+                              <div className="inline-flex items-center justify-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isTogglingBA}
+                                  onClick={() => handleToggleVisiblePOS(prod, 'BA')}
+                                  title={isVisibleBA ? 'Ocultar en POS Buenos Aires' : 'Mostrar en POS Buenos Aires'}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-extrabold transition-all active:scale-95 disabled:opacity-50 ${
+                                    isVisibleBA
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
+                                      : 'bg-slate-100 text-slate-400 border-slate-200 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  {isVisibleBA ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                                  <span>BA</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isTogglingVE}
+                                  onClick={() => handleToggleVisiblePOS(prod, 'VE')}
+                                  title={isVisibleVE ? 'Ocultar en POS Villa España' : 'Mostrar en POS Villa España'}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-extrabold transition-all active:scale-95 disabled:opacity-50 ${
+                                    isVisibleVE
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
+                                      : 'bg-slate-100 text-slate-400 border-slate-200 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  {isVisibleVE ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                                  <span>VE</span>
+                                </button>
+                              </div>
                             ) : (
-                              <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-xs font-black shadow-xs">
-                                ⚠️ AGOTADO (0)
+                              <span
+                                title="Solo el Dueño puede cambiar la visibilidad en POS"
+                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-extrabold ${
+                                  isVisibleOwn
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-slate-100 text-slate-400 border-slate-200'
+                                }`}
+                              >
+                                {isVisibleOwn ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                                <span>{isVisibleOwn ? `Activo (${sede})` : `Oculto (${sede})`}</span>
                               </span>
                             )}
-                          </td>
-
-                          {/* 5. Precios BA / VE */}
-                          <td className="py-3 px-4 text-center">
-                            <div className="text-xs">
-                              <span className="font-bold text-slate-800 block">
-                                BA: S/ {precioBA.toFixed(2)}
-                              </span>
-                              <span className="text-slate-500 font-medium block text-[11px]">
-                                VE: S/ {precioVE.toFixed(2)}
-                              </span>
-                            </div>
-                          </td>
-
-                          {/* 6. Interruptores independientes de visibilidad en POS (BA / VE) */}
-                          <td className="py-3 px-4 text-center">
-                            <div className="inline-flex items-center justify-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={isTogglingBA}
-                                onClick={() => handleToggleVisiblePOS(prod, 'BA')}
-                                title={isVisibleBA ? 'Ocultar en POS Buenos Aires' : 'Mostrar en POS Buenos Aires'}
-                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-extrabold transition-all active:scale-95 disabled:opacity-50 ${
-                                  isVisibleBA
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
-                                    : 'bg-slate-100 text-slate-400 border-slate-200 hover:bg-slate-200'
-                                }`}
-                              >
-                                {isVisibleBA ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                                <span>BA</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isTogglingVE}
-                                onClick={() => handleToggleVisiblePOS(prod, 'VE')}
-                                title={isVisibleVE ? 'Ocultar en POS Villa España' : 'Mostrar en POS Villa España'}
-                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-extrabold transition-all active:scale-95 disabled:opacity-50 ${
-                                  isVisibleVE
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
-                                    : 'bg-slate-100 text-slate-400 border-slate-200 hover:bg-slate-200'
-                                }`}
-                              >
-                                {isVisibleVE ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                                <span>VE</span>
-                              </button>
-                            </div>
                           </td>
 
                           {/* 7. Botón de Ajuste Rápido de Stock Directo */}
@@ -1221,25 +1305,12 @@ export const KardexView = () => {
                             {item.responsable || 'Sistema'}
                           </td>
 
-                          {/* ACCIONES EXCLUSIVAS DEL DUEÑO 👑 */}
+                          {/* BITÁCORA INMUTABLE */}
                           {isDueno && (
                             <td className="py-3 px-4 text-center">
-                              <div className="flex items-center justify-center gap-1">
-                                <button
-                                  onClick={() => handleOpenEditKardex(item)}
-                                  title="Editar motivo/justificación"
-                                  className="p-1 rounded-lg text-slate-400 hover:text-amber-800 hover:bg-amber-50 transition-colors"
-                                >
-                                  <Edit3 className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  onClick={() => handleAnularKardex(item)}
-                                  title="Anular movimiento y revertir stock"
-                                  className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
+                              <span className="text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-100 text-slate-500 border border-slate-200">
+                                🔒 Inmutable
+                              </span>
                             </td>
                           )}
                         </tr>
@@ -1279,42 +1350,46 @@ export const KardexView = () => {
 
             <form onSubmit={handleSaveQuickStock} className="flex-1 flex flex-col justify-between overflow-y-auto text-xs">
               <div className="p-4 sm:p-5 space-y-4">
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="bg-emerald-50/50 p-3 rounded-2xl border border-emerald-200">
-                    <label className="font-bold text-emerald-800 block mb-1">
-                      Stock Buenos Aires *
-                    </label>
-                    <span className="text-[10px] text-emerald-600 block mb-1.5 font-medium">
-                      Actual: {getProductStock(editingStockProd, 'BA')} unids
-                    </span>
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      min="0"
-                      value={quickStockBA}
-                      onChange={(e) => setQuickStockBA(e.target.value)}
-                      required
-                      className="w-full px-3 py-2.5 rounded-xl border border-emerald-300 font-black text-base text-emerald-900 bg-white focus:outline-none"
-                    />
-                  </div>
+                <div className={`grid gap-3 ${isDueno ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                  {(isDueno || sede === 'BA') && (
+                    <div className="bg-emerald-50/50 p-3 rounded-2xl border border-emerald-200">
+                      <label className="font-bold text-emerald-800 block mb-1">
+                        Stock Buenos Aires *
+                      </label>
+                      <span className="text-[10px] text-emerald-600 block mb-1.5 font-medium">
+                        Actual: {getProductStock(editingStockProd, 'BA')} unids
+                      </span>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min="0"
+                        value={quickStockBA}
+                        onChange={(e) => setQuickStockBA(e.target.value)}
+                        required
+                        className="w-full px-3 py-2.5 rounded-xl border border-emerald-300 font-black text-base text-emerald-900 bg-white focus:outline-none"
+                      />
+                    </div>
+                  )}
 
-                  <div className="bg-blue-50/50 p-3 rounded-2xl border border-blue-200">
-                    <label className="font-bold text-blue-800 block mb-1">
-                      Stock Villa España *
-                    </label>
-                    <span className="text-[10px] text-blue-600 block mb-1.5 font-medium">
-                      Actual: {getProductStock(editingStockProd, 'VE')} unids
-                    </span>
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      min="0"
-                      value={quickStockVE}
-                      onChange={(e) => setQuickStockVE(e.target.value)}
-                      required
-                      className="w-full px-3 py-2.5 rounded-xl border border-blue-300 font-black text-base text-blue-900 bg-white focus:outline-none"
-                    />
-                  </div>
+                  {(isDueno || sede === 'VE') && (
+                    <div className="bg-blue-50/50 p-3 rounded-2xl border border-blue-200">
+                      <label className="font-bold text-blue-800 block mb-1">
+                        Stock Villa España *
+                      </label>
+                      <span className="text-[10px] text-blue-600 block mb-1.5 font-medium">
+                        Actual: {getProductStock(editingStockProd, 'VE')} unids
+                      </span>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min="0"
+                        value={quickStockVE}
+                        onChange={(e) => setQuickStockVE(e.target.value)}
+                        required
+                        className="w-full px-3 py-2.5 rounded-xl border border-blue-300 font-black text-base text-blue-900 bg-white focus:outline-none"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div>

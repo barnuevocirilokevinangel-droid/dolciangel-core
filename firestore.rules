@@ -156,7 +156,11 @@ service cloud.firestore {
       allow update, delete: if false;
     }
     match /sesiones_caja/{sesionId}            { allow read, write: if true; }
-    match /kardex/{kardexId}                   { allow read, write: if true; }
+    // Bitácora de movimientos de inventario (kardex) INMUTABLE (solo lectura y creación)
+    match /kardex/{kardexId} {
+      allow read, create: if true;
+      allow update, delete: if false;
+    }
     match /canjes_fidelidad/{canjeId}          { allow read, write: if true; }
     // Bitácora de historial de fidelidad INMUTABLE (solo lectura y creación)
     match /historial_fidelidad/{logId} {

@@ -30,36 +30,43 @@ export const BottomNav = () => {
     [productos, stockField]
   );
 
-  // 4 pestañas principales fijas en móvil/tablet (< lg)
-  const primaryMobileTabs = [
-    {
-      id: 'ventas',
-      label: 'Ventas',
-      icon: ShoppingCart,
-      badge: cartCount > 0 ? cartCount : null,
-      badgeColor: 'bg-brand-600 text-white'
-    },
-    {
-      id: 'inventario',
-      label: 'Inventario',
-      icon: Package,
-      badge: lowStockCount > 0 ? lowStockCount : null,
-      badgeColor: 'bg-amber-500 text-white'
-    },
-    {
-      id: 'caja',
-      label: 'Caja',
-      icon: Wallet,
-      badgeDot: !sesionCaja ? 'bg-rose-500' : 'bg-emerald-500'
-    },
-    {
-      id: 'historial',
-      label: 'Historial',
-      icon: History
-    }
-  ];
+  // Pestañas principales fijas en móvil/tablet (< lg): Historial solo visible para Dueño
+  const primaryMobileTabs = useMemo(() => {
+    const base = [
+      {
+        id: 'ventas',
+        label: 'Ventas',
+        icon: ShoppingCart,
+        badge: cartCount > 0 ? cartCount : null,
+        badgeColor: 'bg-brand-600 text-white'
+      },
+      {
+        id: 'inventario',
+        label: 'Inventario',
+        icon: Package,
+        badge: lowStockCount > 0 ? lowStockCount : null,
+        badgeColor: 'bg-amber-500 text-white'
+      },
+      {
+        id: 'caja',
+        label: 'Caja',
+        icon: Wallet,
+        badgeDot: !sesionCaja ? 'bg-rose-500' : 'bg-emerald-500'
+      }
+    ];
 
-  // Módulos del menú "Más" (filtrados según rol Dueño vs Cajero/Staff)
+    if (isDueno) {
+      base.push({
+        id: 'historial',
+        label: 'Historial',
+        icon: History
+      });
+    }
+
+    return base;
+  }, [cartCount, lowStockCount, sesionCaja, isDueno]);
+
+  // Módulos del menú "Más" (filtrados estrictamente según rol Dueño vs Cajero/Staff)
   const moreModules = useMemo(() => {
     const allModules = [
       {
@@ -76,7 +83,7 @@ export const BottomNav = () => {
         desc: 'Cierre diario en soles',
         icon: BarChart3,
         color: 'bg-pink-50 text-brand-800 border-pink-200',
-        ownerOnly: false
+        ownerOnly: true
       },
       {
         id: 'stats',
@@ -133,12 +140,13 @@ export const BottomNav = () => {
 
   // Todas las pestañas para pantallas grandes (lg: escritorio)
   const desktopTabs = useMemo(() => {
+    const historialTab = primaryMobileTabs.find((t) => t.id === 'historial');
     return [
       ...primaryMobileTabs.slice(0, 2),
       ...moreModules.filter((m) => m.id === 'costeo'),
       primaryMobileTabs[2],
       ...moreModules.filter((m) => m.id === 'resumen' || m.id === 'stats' || m.id === 'fidelidad'),
-      primaryMobileTabs[3],
+      ...(historialTab ? [historialTab] : []),
       ...moreModules.filter((m) => ['contabilidad', 'carta', 'web', 'admin'].includes(m.id))
     ];
   }, [primaryMobileTabs, moreModules]);
@@ -215,8 +223,8 @@ export const BottomNav = () => {
 
       {/* Barra Inferior Fija */}
       <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-pink-100 shadow-[0_-4px_20px_rgba(0,0,0,0.06)] pb-[env(safe-area-inset-bottom)]">
-        {/* VISTA MÓVIL Y TABLET (< lg): EXACTAMENTE 5 BOTONES FIJOS (4 + 1 "Más") */}
-        <div className="grid grid-cols-5 lg:hidden min-h-[56px] px-1">
+        {/* VISTA MÓVIL Y TABLET (< lg): 5 botones para Dueño (4 + Más), 4 para empleado (3 + Más) */}
+        <div className={`grid ${isDueno ? 'grid-cols-5' : 'grid-cols-4'} lg:hidden min-h-[56px] px-1`}>
           {primaryMobileTabs.map((tab) => {
             const Icon = tab.icon;
             const isActive =
